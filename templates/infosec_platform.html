@@ -1,0 +1,2399 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>INFOSEC — Attack Surface Intelligence</title>
+  <script src="https://unpkg.com/vis-network/standalone/umd/vis-network.min.js"></script>
+  <script src="https://d3js.org/d3.v7.min.js"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@300;400;500;600;700&family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,400,0,0&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg: #0a0a0f;
+      --bg-sidebar: #111118;
+      --bg-card: #16161e;
+      --bg-input: #1f1f2e;
+      --border: #23232e;
+      --border-hover: #33334a;
+      --accent: #e31e24;
+      --accent-hover: #c4191e;
+      --accent-light: rgba(227, 30, 36, 0.08);
+      --accent-border: rgba(227, 30, 36, 0.2);
+      --red: #dc2626;
+      --orange: #ea580c;
+      --yellow: #ca8a04;
+      --green: #16a34a;
+      --blue: #2563eb;
+      --purple: #7c3aed;
+      --t1: #f0f0f4;
+      --t2: #9a9ab0;
+      --t3: #6b6b82;
+      --t4: #4a4a5e;
+      --t5: #2a2a3a;
+      --mono: 'JetBrains Mono', monospace;
+      --sans: 'Outfit', sans-serif;
+      --radius-sm: 4px;
+      --radius-md: 6px;
+      --radius-lg: 8px;
+      --shadow-sm: 0 1px 3px rgba(0,0,0,0.3);
+      --shadow-md: 0 4px 12px rgba(0,0,0,0.4);
+      --shadow-lg: 0 12px 32px rgba(0,0,0,0.5);
+      --transition: 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+    }
+
+    [data-theme="light"] {
+      --bg: #f5f5f8;
+      --bg-sidebar: #ffffff;
+      --bg-card: #ffffff;
+      --bg-input: #eeeeee;
+      --border: #d0d0da;
+      --border-hover: #b0b0c0;
+      --accent: #c41a1e;
+      --accent-hover: #a01518;
+      --accent-light: rgba(196, 26, 30, 0.08);
+      --accent-border: rgba(196, 26, 30, 0.2);
+      --t1: #1a1a22;
+      --t2: #55556a;
+      --t3: #8a8a9a;
+      --t4: #b0b0ba;
+      --t5: #d5d5de;
+      --shadow-sm: 0 1px 3px rgba(0,0,0,0.08);
+      --shadow-md: 0 4px 12px rgba(0,0,0,0.1);
+      --shadow-lg: 0 12px 32px rgba(0,0,0,0.15);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body { width: 100%; height: 100%; }
+
+    body {
+      background: var(--bg);
+      color: var(--t1);
+      font-family: var(--sans);
+      overflow-x: hidden;
+      display: flex;
+    }
+
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: var(--t5); border-radius: 3px; }
+    ::-webkit-scrollbar-thumb:hover { background: var(--t4); }
+
+    /* ─── SIDEBAR ──────────────────── */
+    .sidebar {
+      width: 220px;
+      background: var(--bg-sidebar);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      padding: 20px 12px;
+      gap: 4px;
+      flex-shrink: 0;
+      overflow-y: auto;
+    }
+
+    .sidebar-logo {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 0 12px;
+      color: var(--accent);
+      font-weight: 800;
+      font-size: 18px;
+      margin-bottom: 24px;
+      min-height: 44px;
+    }
+
+    .sidebar-section {
+      font-size: 9px;
+      font-weight: 700;
+      color: var(--t4);
+      text-transform: uppercase;
+      letter-spacing: 0.12em;
+      padding: 16px 12px 8px;
+      margin-top: 8px;
+    }
+
+    .sidebar-menu { display: flex; flex-direction: column; gap: 2px; }
+
+    .menu-item {
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--t3);
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 500;
+      transition: all var(--transition);
+      text-decoration: none;
+      user-select: none;
+    }
+
+    .menu-item span { font-size: 18px; }
+
+    .menu-item:hover {
+      color: var(--t1);
+      background: var(--accent-light);
+    }
+
+    .menu-item.active {
+      color: var(--accent);
+      background: var(--accent-light);
+      font-weight: 700;
+    }
+
+    /* ─── MAIN CONTAINER ──────────── */
+    .container {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    /* ─── HEADER ──────────────────── */
+    .header {
+      height: 60px;
+      background: rgba(22, 22, 30, 0.95);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 28px;
+    }
+
+    .header-left {
+      display: flex;
+      align-items: center;
+      gap: 20px;
+      font-size: 14px;
+      color: var(--t2);
+    }
+
+    .header-right {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+    }
+
+    .status-badge {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 12px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--t4);
+    }
+
+    .status-dot.scanning {
+      background: var(--accent);
+      animation: pulse 1s infinite;
+    }
+
+    @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.5; } }
+
+    .header-btn {
+      padding: 6px 12px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      color: var(--t2);
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 600;
+      transition: all var(--transition);
+    }
+
+    .header-btn:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    /* ─── WORKSPACE ──────────────── */
+    .workspace {
+      flex: 1;
+      display: flex;
+      overflow: hidden;
+    }
+
+    .left-panel {
+      width: 280px;
+      background: var(--bg-card);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      overflow-y: auto;
+    }
+
+    .panel-section {
+      padding: 20px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .panel-title {
+      font-size: 10px;
+      font-weight: 700;
+      color: var(--t4);
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      margin-bottom: 16px;
+    }
+
+    .form-group {
+      margin-bottom: 14px;
+    }
+
+    .label {
+      font-size: 10px;
+      font-weight: 600;
+      color: var(--t3);
+      display: block;
+      margin-bottom: 6px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+    }
+
+    .input-wrapper {
+      position: relative;
+    }
+
+    .input-wrapper span {
+      position: absolute;
+      left: 12px;
+      top: 10px;
+      font-size: 16px;
+      color: var(--t4);
+      pointer-events: none;
+    }
+
+    .inp {
+      width: 100%;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px 10px 36px;
+      color: var(--t1);
+      font-family: var(--sans);
+      font-size: 13px;
+      outline: none;
+      transition: all var(--transition);
+    }
+
+    .inp:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-light);
+    }
+
+    .inp::placeholder { color: var(--t4); }
+
+    select.inp {
+      padding-left: 12px;
+      appearance: none;
+    }
+
+    .btn-primary {
+      width: 100%;
+      padding: 12px;
+      background: var(--accent);
+      border: none;
+      border-radius: var(--radius-sm);
+      color: #fff;
+      font-family: var(--sans);
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: all var(--transition);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: var(--accent-hover);
+      transform: translateY(-1px);
+    }
+
+    .btn-primary:disabled {
+      background: var(--t5);
+      cursor: not-allowed;
+      transform: none;
+      opacity: 0.6;
+    }
+
+    .scan-stats {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+
+    .stat-mini {
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 12px;
+      text-align: center;
+    }
+
+    .stat-mini-val {
+      font-size: 18px;
+      font-weight: 800;
+      color: var(--accent);
+    }
+
+    .stat-mini-lbl {
+      font-size: 9px;
+      color: var(--t4);
+      margin-top: 4px;
+      text-transform: uppercase;
+    }
+
+    /* ─── MAIN CONTENT ──────────── */
+    .main-content {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      overflow-y: auto;
+    }
+
+    .content-header {
+      padding: 24px 28px;
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+
+    .content-title {
+      font-size: 24px;
+      font-weight: 800;
+      color: var(--accent);
+      margin-bottom: 8px;
+    }
+
+    .content-subtitle {
+      font-size: 12px;
+      color: var(--t3);
+    }
+
+    .tabs {
+      display: flex;
+      gap: 0;
+      padding: 0 28px;
+      border-bottom: 1px solid var(--border);
+      overflow-x: auto;
+      flex-shrink: 0;
+    }
+
+    .tab {
+      padding: 14px 16px;
+      border: none;
+      background: none;
+      color: var(--t3);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all var(--transition);
+      border-bottom: 2px solid transparent;
+      white-space: nowrap;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .tab:hover { color: var(--t2); }
+
+    .tab.active {
+      color: var(--accent);
+      border-bottom-color: var(--accent);
+    }
+
+    .tab span { font-size: 16px; }
+
+    .content-body {
+      flex: 1;
+      padding: 24px 28px;
+      overflow-y: auto;
+    }
+
+    .pane {
+      display: none;
+    }
+
+    .pane.active {
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* ─── STATS GRID ──────────────── */
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 12px;
+      margin-bottom: 24px;
+    }
+
+    .stat-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 16px;
+    }
+
+    .stat-card.critical { border-color: var(--red); border-left: 3px solid var(--red); }
+    .stat-card.high { border-color: var(--orange); border-left: 3px solid var(--orange); }
+    .stat-card.medium { border-color: var(--yellow); border-left: 3px solid var(--yellow); }
+    .stat-card.low { border-color: var(--green); border-left: 3px solid var(--green); }
+    .stat-card.info { border-left: 3px solid var(--blue); }
+
+    .stat-val {
+      font-size: 28px;
+      font-weight: 800;
+      margin-bottom: 4px;
+    }
+
+    .stat-val.critical { color: var(--red); }
+    .stat-val.high { color: var(--orange); }
+    .stat-val.medium { color: var(--yellow); }
+    .stat-val.low { color: var(--green); }
+    .stat-val.info { color: var(--blue); }
+
+    .stat-lbl {
+      font-size: 10px;
+      color: var(--t3);
+      text-transform: uppercase;
+      font-weight: 700;
+    }
+
+    /* ─── FINDINGS TABLE ──────────── */
+    .findings-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+
+    .findings-table th {
+      background: var(--bg-input);
+      padding: 12px;
+      text-align: left;
+      font-weight: 700;
+      color: var(--t2);
+      border: 1px solid var(--border);
+      font-size: 10px;
+      text-transform: uppercase;
+    }
+
+    .findings-table td {
+      padding: 12px;
+      border: 1px solid var(--border);
+      color: var(--t2);
+    }
+
+    .findings-table tbody tr:hover {
+      background: var(--bg-input);
+      cursor: pointer;
+    }
+
+    .badge {
+      display: inline-block;
+      padding: 4px 8px;
+      border-radius: 3px;
+      font-weight: 700;
+      font-size: 10px;
+      text-transform: uppercase;
+    }
+
+    .badge-critical { background: rgba(220, 38, 38, 0.15); color: var(--red); }
+    .badge-high { background: rgba(234, 88, 12, 0.15); color: var(--orange); }
+    .badge-medium { background: rgba(202, 138, 4, 0.15); color: var(--yellow); }
+    .badge-low { background: rgba(22, 163, 74, 0.15); color: var(--green); }
+    .badge-info { background: rgba(37, 99, 235, 0.15); color: var(--blue); }
+
+    /* ─── PROGRESS BAR ──────────── */
+    .progress-section {
+      margin-bottom: 24px;
+    }
+
+    .progress-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+      gap: 12px;
+    }
+
+    .progress-item {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 12px;
+    }
+
+    .progress-label {
+      font-size: 10px;
+      font-weight: 700;
+      color: var(--t3);
+      margin-bottom: 6px;
+      text-transform: uppercase;
+    }
+
+    .progress-bar {
+      width: 100%;
+      height: 6px;
+      background: var(--bg-input);
+      border-radius: 3px;
+      overflow: hidden;
+    }
+
+    .progress-fill {
+      height: 100%;
+      background: var(--accent);
+      width: 0%;
+      transition: width var(--transition);
+    }
+
+    /* ─── TERMINAL ──────────────────── */
+    #terminal-log { font-family: var(--mono); }
+    #terminal-log .t-info { color: var(--t2); }
+    #terminal-log .t-ok { color: var(--green); }
+    #terminal-log .t-warn { color: var(--yellow); }
+    #terminal-log .t-err { color: var(--red); }
+    #terminal-log .t-critical { color: var(--accent); font-weight: 700; }
+
+    /* ─── MODAL ──────────────────── */
+    .modal-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.75);
+      z-index: 2000;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .modal-backdrop.open { display: flex; }
+
+    .modal {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      width: 90%;
+      max-width: 600px;
+      max-height: 80vh;
+      display: flex;
+      flex-direction: column;
+      box-shadow: var(--shadow-lg);
+      animation: modalIn 0.2s ease-out;
+    }
+
+    @keyframes modalIn { from { opacity: 0; transform: scale(0.96); } to { opacity: 1; transform: scale(1); } }
+
+    .modal-header {
+      padding: 16px 20px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .modal-title {
+      font-weight: 700;
+      font-size: 14px;
+    }
+
+    .modal-close {
+      background: none;
+      border: none;
+      color: var(--t3);
+      cursor: pointer;
+      font-size: 20px;
+    }
+
+    .modal-body {
+      flex: 1;
+      padding: 20px;
+      overflow-y: auto;
+    }
+
+    .modal-footer {
+      padding: 16px 20px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      gap: 8px;
+      justify-content: flex-end;
+    }
+
+    .btn-secondary {
+      padding: 8px 16px;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      color: var(--t2);
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 600;
+      transition: all var(--transition);
+    }
+
+    .btn-secondary:hover {
+      border-color: var(--border-hover);
+      background: var(--bg-card);
+    }
+
+    /* ─── NOTIFICATION ──────────── */
+    .notification {
+      position: fixed;
+      top: 20px;
+      right: 20px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--accent);
+      border-radius: var(--radius-md);
+      padding: 16px;
+      z-index: 3000;
+      animation: slideIn 0.3s ease-out;
+      max-width: 300px;
+    }
+
+    @keyframes slideIn { from { transform: translateX(400px); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
+
+    .notif-title { font-weight: 700; font-size: 12px; margin-bottom: 4px; }
+    .notif-msg { font-size: 11px; color: var(--t3); }
+
+    /* ─── UTILITY ──────────────── */
+    .mt { margin-top: 16px; }
+    .mb { margin-bottom: 16px; }
+    .text-muted { color: var(--t3); }
+    .text-accent { color: var(--accent); }
+    .hidden { display: none !important; }
+
+    .kv-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+    }
+
+    .kv-item {
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 12px;
+    }
+
+    .kv-key {
+      font-size: 9px;
+      font-weight: 700;
+      color: var(--t3);
+      text-transform: uppercase;
+      margin-bottom: 6px;
+    }
+
+    .kv-val {
+      font-size: 12px;
+      color: var(--t1);
+      word-break: break-all;
+    }
+
+    /* ─── RESPONSIVE ──────────– */
+    @media (max-width: 1200px) {
+      .left-panel { width: 240px; }
+      .stats-grid { grid-template-columns: repeat(2, 1fr); }
+    }
+
+    @media (max-width: 768px) {
+      .sidebar { width: 180px; padding: 16px 8px; }
+      .left-panel { display: none; }
+      .workspace { flex-direction: column; }
+      .stats-grid { grid-template-columns: 1fr; }
+      .tabs { padding: 0 16px; }
+      .content-body { padding: 16px; }
+      .header { padding: 0 16px; }
+      .content-header { padding: 16px; }
+    }
+  </style>
+</head>
+<body>
+  <!-- SIDEBAR -->
+  <aside class="sidebar">
+    <div class="sidebar-logo" style="display:flex;align-items:center;justify-content:space-between;">
+      <div onclick="location.href='/'" style="display:flex;align-items:center;gap:10px;cursor:pointer;">
+        <span class="material-symbols-outlined">security</span>
+        INFOSEC
+      </div>
+      <span class="material-symbols-outlined" id="theme-icon" onclick="toggleTheme()" style="font-size:20px;cursor:pointer;color:var(--t3);transition:color var(--transition);" onmouseover="this.style.color='var(--t1)'" onmouseout="this.style.color='var(--t3)'">dark_mode</span>
+    </div>
+
+    <div class="sidebar-section">Reconnaissance</div>
+    <div class="sidebar-menu">
+      <a class="menu-item active" onclick="selectTab('dashboard')">
+        <span class="material-symbols-outlined">dashboard</span>
+        Dashboard
+      </a>
+      <a class="menu-item" onclick="selectTab('findings')">
+        <span class="material-symbols-outlined">bug_report</span>
+        Findings
+      </a>
+      <a class="menu-item" onclick="selectTab('assets')">
+        <span class="material-symbols-outlined">hub</span>
+        Assets
+      </a>
+    </div>
+
+    <div class="sidebar-section">Analysis</div>
+    <div class="sidebar-menu">
+      <a class="menu-item" onclick="selectTab('dns')">
+        <span class="material-symbols-outlined">dns</span>
+        DNS
+      </a>
+      <a class="menu-item" onclick="selectTab('ssl')">
+        <span class="material-symbols-outlined">verified_user</span>
+        SSL/TLS
+      </a>
+      <a class="menu-item" onclick="selectTab('ports')">
+        <span class="material-symbols-outlined">router</span>
+        Ports
+      </a>
+      <a class="menu-item" onclick="selectTab('headers')">
+        <span class="material-symbols-outlined">settings</span>
+        Headers
+      </a>
+      <a class="menu-item" onclick="selectTab('tech')">
+        <span class="material-symbols-outlined">memory</span>
+        Tech
+      </a>
+    </div>
+
+    <div class="sidebar-section">Security</div>
+    <div class="sidebar-menu">
+      <a class="menu-item" onclick="selectTab('vulnmgmt')">
+        <span class="material-symbols-outlined">monitoring</span>
+        Vuln Mgmt
+      </a>
+      <a class="menu-item" onclick="selectTab('risk')">
+        <span class="material-symbols-outlined">trending_up</span>
+        Risk Score
+      </a>
+      <a class="menu-item" onclick="selectTab('compliance')">
+        <span class="material-symbols-outlined">verified</span>
+        Compliance
+      </a>
+      <a class="menu-item" onclick="selectTab('firewall')">
+        <span class="material-symbols-outlined">shield</span>
+        Firewall
+      </a>
+      <a class="menu-item" onclick="selectTab('botcheck')">
+        <span class="material-symbols-outlined">smart_toy</span>
+        Bot Detect
+      </a>
+      <a class="menu-item" onclick="selectTab('ddos')">
+        <span class="material-symbols-outlined">landslide</span>
+        DDoS
+      </a>
+    </div>
+
+    <div class="sidebar-section">Tools</div>
+    <div class="sidebar-menu">
+      <a class="menu-item" onclick="selectTab('exports')">
+        <span class="material-symbols-outlined">file_download</span>
+        Export
+      </a>
+      <a class="menu-item" onclick="selectTab('terminal')">
+        <span class="material-symbols-outlined">terminal</span>
+        Terminal
+      </a>
+      <a class="menu-item" onclick="logout()">
+        <span class="material-symbols-outlined">logout</span>
+        Logout
+      </a>
+    </div>
+  </aside>
+
+  <!-- MAIN CONTAINER -->
+  <div class="container">
+    <!-- HEADER -->
+    <header class="header">
+      <div class="header-left">
+        <div id="header-target">No scan</div>
+        <div id="header-elapsed" class="text-muted">00:00:00</div>
+      </div>
+      <div class="header-right">
+        <div class="status-badge">
+          <div class="status-dot" id="status-dot"></div>
+          <span id="status-text">Idle</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- WORKSPACE -->
+    <div class="workspace">
+      <!-- LEFT PANEL -->
+      <div class="left-panel">
+        <div class="panel-section">
+          <div class="panel-title">New Scan</div>
+          <div class="form-group">
+            <label class="label">Target</label>
+            <div class="input-wrapper">
+              <span class="material-symbols-outlined">language</span>
+              <input type="text" class="inp" id="target-input" placeholder="example.com">
+            </div>
+          </div>
+          <div class="form-group">
+            <label class="label">Scan Type</label>
+            <select class="inp" id="scan-type-select">
+              <option value="full">Full Reconnaissance</option>
+              <option value="quick">Quick Scan</option>
+              <option value="dns">DNS Only</option>
+              <option value="ssl">SSL/TLS Only</option>
+            </select>
+          </div>
+          <button class="btn-primary" id="scan-btn" onclick="startScan()">
+            <span class="material-symbols-outlined">play_arrow</span>
+            START SCAN
+          </button>
+          <div id="scan-status" style="font-size:10px;color:var(--t4);text-align:center;margin-top:8px;"></div>
+        </div>
+
+        <div class="panel-section">
+          <div class="panel-title">Scan Stats</div>
+          <div class="scan-stats">
+            <div class="stat-mini">
+              <div class="stat-mini-val" id="stat-critical">0</div>
+              <div class="stat-mini-lbl">Critical</div>
+            </div>
+            <div class="stat-mini">
+              <div class="stat-mini-val" id="stat-high">0</div>
+              <div class="stat-mini-lbl">High</div>
+            </div>
+            <div class="stat-mini">
+              <div class="stat-mini-val" id="stat-medium">0</div>
+              <div class="stat-mini-lbl">Medium</div>
+            </div>
+            <div class="stat-mini">
+              <div class="stat-mini-val" id="stat-low">0</div>
+              <div class="stat-mini-lbl">Low</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel-section">
+          <div class="panel-title">Progress</div>
+          <div class="progress-grid" id="progress-grid"></div>
+        </div>
+      </div>
+
+      <!-- MAIN CONTENT -->
+      <div class="main-content">
+        <!-- DASHBOARD TAB -->
+        <div class="pane active" id="pane-dashboard">
+          <div class="content-header">
+            <div class="content-title">Dashboard</div>
+            <div class="content-subtitle">Real-time attack surface intelligence overview</div>
+          </div>
+
+          <div class="content-body">
+            <div class="stats-grid">
+              <div class="stat-card critical">
+                <div class="stat-val critical" id="dash-critical">0</div>
+                <div class="stat-lbl">Critical</div>
+              </div>
+              <div class="stat-card high">
+                <div class="stat-val high" id="dash-high">0</div>
+                <div class="stat-lbl">High</div>
+              </div>
+              <div class="stat-card medium">
+                <div class="stat-val medium" id="dash-medium">0</div>
+                <div class="stat-lbl">Medium</div>
+              </div>
+              <div class="stat-card low">
+                <div class="stat-val low" id="dash-low">0</div>
+                <div class="stat-lbl">Low</div>
+              </div>
+              <div class="stat-card info">
+                <div class="stat-val info" id="dash-risk">0</div>
+                <div class="stat-lbl">Risk Score</div>
+              </div>
+              <div class="stat-card info">
+                <div class="stat-val info" id="dash-assets">0</div>
+                <div class="stat-lbl">Assets</div>
+              </div>
+            </div>
+
+            <div class="progress-section">
+              <h3 style="font-weight: 700; margin-bottom: 16px; font-size: 14px;">Scan Progress</h3>
+              <div id="full-progress-grid" class="progress-grid"></div>
+            </div>
+
+            <div id="dashboard-content" style="color: var(--t3); text-align: center; padding: 40px 0;">
+              <p>Run a scan to see results</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- FINDINGS TAB -->
+        <div class="pane" id="pane-findings">
+          <div class="content-header">
+            <div class="content-title">Findings</div>
+            <div class="content-subtitle">All discovered vulnerabilities and issues</div>
+          </div>
+
+          <div class="tabs">
+            <button class="tab active" onclick="filterFindings('all')">
+              <span class="material-symbols-outlined">list</span> All
+            </button>
+            <button class="tab" onclick="filterFindings('critical')">
+              <span class="material-symbols-outlined">gpp_maybe</span> Critical
+            </button>
+            <button class="tab" onclick="filterFindings('high')">
+              <span class="material-symbols-outlined">warning</span> High
+            </button>
+            <button class="tab" onclick="filterFindings('medium')">
+              <span class="material-symbols-outlined">info</span> Medium
+            </button>
+            <button class="tab" onclick="filterFindings('low')">
+              <span class="material-symbols-outlined">low_priority</span> Low
+            </button>
+          </div>
+
+          <div class="content-body">
+            <table class="findings-table">
+              <thead>
+                <tr>
+                  <th>Severity</th>
+                  <th>Title</th>
+                  <th>CVE / CWE</th>
+                  <th>CVSS</th>
+                  <th>Status</th>
+                  <th>Asset</th>
+                </tr>
+              </thead>
+              <tbody id="findings-tbody">
+                <tr id="findings-loading">
+                  <td colspan="6" style="text-align: center; color: var(--t3); padding: 40px;">
+                    <span id="findings-message">Run a scan to discover vulnerabilities</span>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- ASSETS TAB -->
+        <div class="pane" id="pane-assets">
+          <div class="content-header">
+            <div class="content-title">Assets & Subdomains</div>
+            <div class="content-subtitle">Discovered hosts and services</div>
+          </div>
+          <div class="content-body">
+            <div id="assets-content" style="color: var(--t3); text-align: center; padding: 40px 0;">
+              <p>Run a scan to discover assets</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- DNS TAB -->
+        <div class="pane" id="pane-dns">
+          <div class="content-header">
+            <div class="content-title">DNS Records</div>
+            <div class="content-subtitle">DNS configuration and resolution data</div>
+          </div>
+          <div class="content-body">
+            <div id="dns-content" style="color: var(--t3); text-align: center; padding: 40px 0;">
+              <p>Run a scan to retrieve DNS data</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- SSL TAB -->
+        <div class="pane" id="pane-ssl">
+          <div class="content-header">
+            <div class="content-title">SSL/TLS Certificate</div>
+            <div class="content-subtitle">SSL/TLS configuration and certificate details</div>
+          </div>
+          <div class="content-body">
+            <div id="ssl-content" style="color: var(--t3); text-align: center; padding: 40px 0;">
+              <p>Run a scan to retrieve certificate data</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- PORTS TAB -->
+        <div class="pane" id="pane-ports">
+          <div class="content-header">
+            <div class="content-title">Open Ports</div>
+            <div class="content-subtitle">Network services and open ports</div>
+          </div>
+          <div class="content-body">
+            <div id="ports-content" style="color: var(--t3); text-align: center; padding: 40px 0;">
+              <p>Run a scan to discover open ports</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- HEADERS TAB -->
+        <div class="pane" id="pane-headers">
+          <div class="content-header">
+            <div class="content-title">HTTP Headers</div>
+            <div class="content-subtitle">Security headers and configuration</div>
+          </div>
+          <div class="content-body">
+            <div id="headers-content" style="color: var(--t3); text-align: center; padding: 40px 0;">
+              <p>Run a scan to retrieve header data</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- TECH TAB -->
+        <div class="pane" id="pane-tech">
+          <div class="content-header">
+            <div class="content-title">Technology Stack</div>
+            <div class="content-subtitle">Detected frameworks, libraries, and services</div>
+          </div>
+          <div class="content-body">
+            <div id="tech-content" style="color: var(--t3); text-align: center; padding: 40px 0;">
+              <p>Run a scan to detect technologies</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- VULN MGMT TAB -->
+        <div class="pane" id="pane-vulnmgmt">
+          <div class="content-header">
+            <div class="content-title">Vulnerability Management</div>
+            <div class="content-subtitle">Track and manage vulnerability lifecycle</div>
+          </div>
+          <div class="content-body">
+            <div id="vulnmgmt-content" style="color: var(--t3); text-align: center; padding: 40px 0;">
+              <p>Run a scan to enable vulnerability tracking</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- RISK TAB -->
+        <div class="pane" id="pane-risk">
+          <div class="content-header">
+            <div class="content-title">Risk Assessment</div>
+            <div class="content-subtitle">Risk scoring and prediction engine</div>
+          </div>
+          <div class="content-body">
+            <div id="risk-content" style="color: var(--t3); text-align: center; padding: 40px 0;">
+              <p>Run a scan to calculate risk score</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- COMPLIANCE TAB -->
+        <div class="pane" id="pane-compliance">
+          <div class="content-header">
+            <div class="content-title">Compliance & Governance</div>
+            <div class="content-subtitle">OWASP, CWE, MITRE, and framework mapping</div>
+          </div>
+          <div class="content-body">
+            <div id="compliance-content" style="color: var(--t3); text-align: center; padding: 40px 0;">
+              <p>Run a scan to generate compliance report</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- FIREWALL TAB -->
+        <div class="pane" id="pane-firewall">
+          <div class="content-header">
+            <div class="content-title">Firewall & WAF Bypass</div>
+            <div class="content-subtitle">WAF detection, fingerprinting, and bypass technique analysis</div>
+          </div>
+          <div class="content-body">
+            <div id="firewall-content" style="color: var(--t3); text-align: center; padding: 40px 0;">
+              <p>Run a scan to test firewall/WAF security</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- BOT DETECTION TAB -->
+        <div class="pane" id="pane-botcheck">
+          <div class="content-header">
+            <div class="content-title">Bot Detection</div>
+            <div class="content-subtitle">Anti-bot mechanisms, CAPTCHA detection, and rate limiting analysis</div>
+          </div>
+          <div class="content-body">
+            <div id="botcheck-content" style="color: var(--t3); text-align: center; padding: 40px 0;">
+              <p>Run a scan to detect bot protection systems</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- DDOS READINESS TAB -->
+        <div class="pane" id="pane-ddos">
+          <div class="content-header">
+            <div class="content-title">DDoS Readiness</div>
+            <div class="content-subtitle">CDN detection, rate limiting assessment, and DDoS protection analysis</div>
+          </div>
+          <div class="content-body">
+            <div id="ddos-content" style="color: var(--t3); text-align: center; padding: 40px 0;">
+              <p>Run a scan to assess DDoS readiness</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- TERMINAL TAB -->
+        <div class="pane" id="pane-terminal">
+          <div class="content-header">
+            <div class="content-title">Live Terminal</div>
+            <div class="content-subtitle">Real-time scan logs and module output</div>
+          </div>
+          <div class="content-body" style="padding:0;">
+            <div id="terminal-log" style="background:#0d0d14;font-family:var(--mono);font-size:11px;padding:16px;height:100%;overflow-y:auto;white-space:pre-wrap;word-break:break-all;color:var(--t2);line-height:1.6;"></div>
+          </div>
+        </div>
+
+        <!-- EXPORTS TAB -->
+        <div class="pane" id="pane-exports">
+          <div class="content-header">
+            <div class="content-title">Export Results</div>
+            <div class="content-subtitle">Download scan reports in various formats</div>
+          </div>
+          <div class="content-body">
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px;">
+              <button class="btn-primary" onclick="exportJSON()" style="background: var(--blue);">
+                <span class="material-symbols-outlined">description</span>
+                JSON Export
+              </button>
+              <button class="btn-primary" onclick="exportCSV()" style="background: var(--green);">
+                <span class="material-symbols-outlined">table_chart</span>
+                CSV Export
+              </button>
+              <button class="btn-primary" onclick="exportPDF()" style="background: var(--purple);">
+                <span class="material-symbols-outlined">picture_as_pdf</span>
+                PDF Export
+              </button>
+            </div>
+            <div id="exports-status" style="margin-top: 24px; color: var(--t3);">
+              No exports available yet. Run a scan first.
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL -->
+  <div class="modal-backdrop" id="modal-backdrop">
+    <div class="modal">
+      <div class="modal-header">
+        <div class="modal-title" id="modal-title">Dialog</div>
+        <button class="modal-close" onclick="closeModal()">&times;</button>
+      </div>
+      <div class="modal-body" id="modal-body"></div>
+      <div class="modal-footer">
+        <button class="btn-secondary" onclick="closeModal()">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // ─── STATE ──────────────────────────────────────────────────────
+    const state = {
+      scanning: false,
+      target: '',
+      currentTab: 'dashboard',
+      findings: [],
+      stats: { critical: 0, high: 0, medium: 0, low: 0, info: 0 },
+      progress: {},
+      elapsed: 0,
+      riskScore: 0,
+      assets: [],
+      details: {},
+      logs: []
+    };
+
+    let updateInterval = null;
+
+    // ─── INIT ────────────────────────────────────────────────────────
+    window.addEventListener('load', () => {
+      const saved = localStorage.getItem('infosec-theme') || 'dark';
+      document.documentElement.setAttribute('data-theme', saved);
+      updateThemeUI(saved);
+      checkAuth();
+      loadStatus();
+      setInterval(loadStatus, 1000);
+    });
+
+    // ─── AUTH ────────────────────────────────────────────────────────
+    async function checkAuth() {
+      try {
+        const resp = await fetch('/api/auth/check');
+        if (!resp.ok) {
+          location.href = '/login';
+        }
+      } catch (e) {
+        console.error('Auth check failed:', e);
+      }
+    }
+
+    // ─── TAB SELECTION ───────────────────────────────────────────────
+    function selectTab(tab) {
+      document.querySelectorAll('.pane').forEach(p => p.classList.remove('active'));
+      document.querySelectorAll('.menu-item').forEach(m => m.classList.remove('active'));
+      
+      const pane = document.getElementById(`pane-${tab}`);
+      if (pane) {
+        pane.classList.add('active');
+      }
+      
+      const item = document.querySelector(`[onclick="selectTab('${tab}')"]`);
+      if (item) {
+        item.classList.add('active');
+      }
+      
+      state.currentTab = tab;
+    }
+
+    // ─── FINDINGS FILTER ────────────────────────────────────────────
+    function filterFindings(severity) {
+      document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+      if (event && event.target) {
+        event.target.classList.add('active');
+      }
+      
+      const tbody = document.getElementById('findings-tbody');
+      let filtered = state.findings;
+      
+      if (severity !== 'all') {
+        filtered = filtered.filter(f => f.sev === severity);
+      }
+
+      if (filtered.length > 0) {
+        tbody.innerHTML = filtered.map(f => `
+          <tr>
+            <td><span class="badge badge-${f.sev}">${f.sev.toUpperCase()}</span></td>
+            <td>${escapeHtml(f.title)}</td>
+            <td>${f.cve || 'N/A'}</td>
+            <td>${f.cvss || 'N/A'}</td>
+            <td>${f.status || 'Open'}</td>
+            <td>${f.asset || 'N/A'}</td>
+          </tr>
+        `).join('');
+      } else {
+        tbody.innerHTML = '<tr><td colspan="6" style="text-align: center; color: var(--t3); padding: 40px;">No findings</td></tr>';
+      }
+    }
+
+    // ─── START SCAN ─────────────────────────────────────────────────────────────────────────
+    async function startScan() {
+      const target = document.getElementById('target-input').value.trim();
+      if (!target) {
+        showNotification('Error', 'Please enter a target', 'error');
+        return;
+      }
+
+      const btn = document.getElementById('scan-btn');
+      btn.disabled = true;
+      state.scanning = true;
+      state.logs = [];
+      state.findings = [];
+      
+      // Clear terminal
+      document.getElementById('terminal-log').innerHTML = '';
+      
+      // Auto-switch to terminal tab to show progress
+      selectTab('terminal');
+
+      try {
+        const resp = await fetch('/api/start_scan', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ target })
+        });
+
+        const data = await resp.json();
+        if (data.status === 'scan_started') {
+          state.target = data.target;
+          document.getElementById('header-target').textContent = data.target;
+          
+          // Show immediate feedback in terminal
+          appendTerminal('info', `════════════════════════════════════════════════════════`);
+          appendTerminal('info', `[+] SCAN INITIATED`);
+          appendTerminal('info', `[+] Target: ${target}`);
+          appendTerminal('info', `[+] Starting 23 modules for comprehensive security analysis...`);
+          appendTerminal('info', `════════════════════════════════════════════════════════`);
+          
+          showNotification('Scan Started', `Scanning ${target}`, 'success');
+        } else {
+          showNotification('Error', data.message || 'Failed to start scan', 'error');
+          appendTerminal('err', `[!] Failed to start scan: ${data.message || 'Unknown error'}`);
+          state.scanning = false;
+        }
+      } catch (e) {
+        showNotification('Error', e.message, 'error');
+        appendTerminal('err', `[!] Error: ${e.message}`);
+        state.scanning = false;
+      }
+
+      btn.disabled = false;
+    }
+
+    // ─── LOAD STATUS ────────────────────────────────────────────────
+    async function loadStatus() {
+      try {
+        const resp = await fetch('/api/status');
+        if (!resp.ok) return;
+
+        const data = await resp.json();
+
+        const wasScanning = state.scanning;
+        state.stats = data.stats;
+        state.elapsed = data.elapsed;
+        state.riskScore = Math.round(data.risk_score || 0);
+        state.scanning = data.scanning;
+        state.assetCount = data.asset_count || 0;
+
+        updateStats();
+        updateProgress(data.progress);
+        updateHeader();
+
+        // ─── REAL-TIME LOG STREAMING ────────────────────────────────
+        if (data.logs && data.logs.length > 0) {
+          const newLogs = data.logs.slice(state.logs.length);
+          state.logs = data.logs;
+          
+          // Append new logs immediately
+          newLogs.forEach(l => {
+            const msg = l.message || '';
+            appendTerminal(l.type, msg);
+          });
+        }
+
+        // Check if scan just finished or is initial load when findings are empty
+        if (!state.scanning && (wasScanning || state.findings.length === 0)) {
+          // If findings are empty but there are stats, or scan just finished
+          if (wasScanning || (state.stats && (state.stats.critical || state.stats.high || state.stats.medium || state.stats.low))) {
+            await loadFindings();
+            refreshCurrentTab();
+          }
+        }
+        
+        // If scan is running, occasionally fetch findings and details to update the active tab in real time
+        if (state.scanning) {
+          if (!window.lastRealtimeUpdate || Date.now() - window.lastRealtimeUpdate > 3000) {
+            window.lastRealtimeUpdate = Date.now();
+            await loadFindings();
+            refreshCurrentTab();
+          }
+        }
+      } catch (e) {
+        console.error('Status load failed:', e);
+      }
+    }
+
+    // ─── LOAD FINDINGS ───────────────────────────────────────────────
+    async function loadFindings() {
+      try {
+        const resp = await fetch('/api/findings');
+        if (!resp.ok) return;
+
+        const data = await resp.json();
+        state.findings = data.findings || [];
+        
+        // Update stats with actual findings count
+        if (state.findings.length > 0) {
+          // Count by severity
+          let critical = 0, high = 0, medium = 0, low = 0;
+          state.findings.forEach(f => {
+            if (f.sev === 'critical') critical++;
+            else if (f.sev === 'high') high++;
+            else if (f.sev === 'medium') medium++;
+            else if (f.sev === 'low') low++;
+          });
+          
+          state.stats.critical = critical;
+          state.stats.high = high;
+          state.stats.medium = medium;
+          state.stats.low = low;
+          updateStats();
+          
+          // Display findings in table
+          filterFindings('all');
+          
+          appendTerminal('ok', `[✓] Loaded ${state.findings.length} findings`);
+        } else {
+          appendTerminal('info', `[i] No findings discovered in this scan`);
+        }
+        
+        // Set the target on state
+        const statusResp = await fetch('/api/status');
+        if (statusResp.ok) {
+          const statusData = await statusResp.json();
+          state.target = statusData.target || '';
+          if (state.target) {
+            document.getElementById('header-target').textContent = state.target;
+          }
+        }
+      } catch (e) {
+        console.error('Failed to load findings:', e);
+        appendTerminal('err', `[!] Error loading findings: ${e.message}`);
+      }
+    }
+
+    // ─── UPDATE STATS ───────────────────────────────────────────────
+    function updateStats() {
+      document.getElementById('stat-critical').textContent = state.stats.critical || 0;
+      document.getElementById('stat-high').textContent = state.stats.high || 0;
+      document.getElementById('stat-medium').textContent = state.stats.medium || 0;
+      document.getElementById('stat-low').textContent = state.stats.low || 0;
+
+      document.getElementById('dash-critical').textContent = state.stats.critical || 0;
+      document.getElementById('dash-high').textContent = state.stats.high || 0;
+      document.getElementById('dash-medium').textContent = state.stats.medium || 0;
+      document.getElementById('dash-low').textContent = state.stats.low || 0;
+      document.getElementById('dash-risk').textContent = state.riskScore;
+      document.getElementById('dash-assets').textContent = state.assetCount || 0;
+      
+      // Update findings message based on scan status
+      const msg = document.getElementById('findings-message');
+      if (msg) {
+        if (state.scanning) {
+          msg.textContent = '🔄 Scanning... Check Terminal tab for real-time progress';
+        } else if (state.findings.length === 0) {
+          msg.textContent = 'Run a scan to discover vulnerabilities';
+        } else {
+          msg.textContent = `${state.findings.length} findings discovered`;
+        }
+      }
+    }
+
+    // ─── UPDATE PROGRESS ────────────────────────────────────────────
+    function updateProgress(progress) {
+      const grid = document.getElementById('full-progress-grid');
+      const leftGrid = document.getElementById('progress-grid');
+      const progressHtml = Object.entries(progress || {})
+        .map(([key, val]) => `
+          <div class="progress-item">
+            <div class="progress-label">${key.toUpperCase()}</div>
+            <div class="progress-bar"><div class="progress-fill" style="width: ${Math.min(100, val || 0)}%"></div></div>
+          </div>
+        `).join('');
+      
+      if (grid) grid.innerHTML = progressHtml;
+      if (leftGrid) leftGrid.innerHTML = progressHtml;
+    }
+
+    // ─── UPDATE HEADER ──────────────────────────────────────────────
+    function updateHeader() {
+      document.getElementById('header-elapsed').textContent = state.elapsed;
+      const dot = document.getElementById('status-dot');
+      const text = document.getElementById('status-text');
+      const btn = document.getElementById('scan-btn');
+
+      if (state.scanning) {
+        dot.classList.add('scanning');
+        text.textContent = 'Scanning...';
+        if (btn) { btn.innerHTML = '<span class="material-symbols-outlined">radar</span> SCANNING...'; btn.disabled = true; }
+      } else {
+        dot.classList.remove('scanning');
+        text.textContent = 'Idle';
+        if (btn) { btn.innerHTML = '<span class="material-symbols-outlined">play_arrow</span> START SCAN'; btn.disabled = false; }
+      }
+    }
+
+    // ─── TERMINAL ────────────────────────────────────────────────────
+    function appendTerminal(type, msg) {
+      const el = document.getElementById('terminal-log');
+      if (!el) return;
+      const cls = type === 'ok' ? 't-ok' : type === 'warn' ? 't-warn' : type === 'err' ? 't-err' : type === 'critical' ? 't-critical' : 't-info';
+      const timestamp = new Date().toLocaleTimeString('en-US', { hour12: false });
+      el.innerHTML += `<span class="${cls}">[${timestamp}] ${escapeHtml(msg)}</span>\n`;
+      el.scrollTop = el.scrollHeight;
+      
+      // Keep last 500 lines for performance
+      const lines = el.innerHTML.split('\n');
+      if (lines.length > 500) {
+        el.innerHTML = lines.slice(-500).join('\n');
+      }
+    }
+
+    // ─── EXPORTS ────────────────────────────────────────────────────
+    async function exportJSON() {
+      try {
+        const resp = await fetch('/api/export/json', { method: 'POST' });
+        const blob = await resp.blob();
+        downloadBlob(blob, `infosec_${state.target || 'scan'}_${Date.now()}.json`);
+        showNotification('Success', 'JSON exported', 'success');
+      } catch (e) {
+        showNotification('Error', e.message, 'error');
+      }
+    }
+
+    async function exportCSV() {
+      try {
+        const resp = await fetch('/api/export/csv', { method: 'POST' });
+        const blob = await resp.blob();
+        downloadBlob(blob, `infosec_${state.target || 'scan'}_${Date.now()}.csv`);
+        showNotification('Success', 'CSV exported', 'success');
+      } catch (e) {
+        showNotification('Error', e.message, 'error');
+      }
+    }
+
+    async function exportPDF() {
+      try {
+        const resp = await fetch('/api/export/pdf', { method: 'POST' });
+        const blob = await resp.blob();
+        downloadBlob(blob, `infosec_${state.target || 'scan'}_${Date.now()}.pdf`);
+        showNotification('Success', 'PDF exported', 'success');
+      } catch (e) {
+        showNotification('Error', e.message, 'error');
+      }
+    }
+
+    // ─── UTILITY ────────────────────────────────────────────────────
+    function downloadBlob(blob, filename) {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    }
+
+    function showNotification(title, msg, type = 'info') {
+      const notif = document.createElement('div');
+      notif.className = 'notification';
+      notif.innerHTML = `
+        <div class="notif-title">${escapeHtml(title)}</div>
+        <div class="notif-msg">${escapeHtml(msg)}</div>
+      `;
+      document.body.appendChild(notif);
+      setTimeout(() => notif.remove(), 3000);
+    }
+
+    function closeModal() {
+      document.getElementById('modal-backdrop').classList.remove('open');
+    }
+
+    function escapeHtml(text) {
+      const map = {
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#039;'
+      };
+      return text ? String(text).replace(/[&<>"']/g, m => map[m]) : '';
+    }
+
+    function logout() {
+      if (confirm('Are you sure you want to logout?')) {
+        location.href = '/logout';
+      }
+    }
+
+    // ─── THEME TOGGLE ────────────────────────────────────────────────
+    function toggleTheme() {
+      const html = document.documentElement;
+      const current = html.getAttribute('data-theme');
+      const next = current === 'dark' ? 'light' : 'dark';
+      html.setAttribute('data-theme', next);
+      localStorage.setItem('infosec-theme', next);
+      updateThemeUI(next);
+    }
+
+    // ─── UPDATE THEME UI ─────────────────────────────────────────────
+    function updateThemeUI(theme) {
+      const icon = document.getElementById('theme-icon');
+      const label = document.getElementById('theme-label');
+      if (theme === 'light') {
+        if (icon) icon.textContent = 'light_mode';
+        if (label) label.textContent = 'Light';
+      } else {
+        if (icon) icon.textContent = 'dark_mode';
+        if (label) label.textContent = 'Dark';
+      }
+    }
+
+    // ─── KEY-VALUE LAYOUT HELPER ─────────────────────────────────────
+    function kv(key, val, cls = '') {
+      return `<div class="kv-item"><div class="kv-key">${escapeHtml(key)}</div><div class="kv-val ${cls}">${val}</div></div>`;
+    }
+
+    // ─── RENDER DASHBOARD EXPOSED ASSETS TOPOLOGY MAP ─────────────────
+    function renderDashboardContent(details) {
+      const container = document.getElementById('dashboard-content');
+      if (!container) return;
+      
+      const target = state.target;
+      if (!target) {
+        container.innerHTML = '<p>Run a scan to see results</p>';
+        return;
+      }
+      
+      let html = '';
+      const rootWaf = details.headers?.waf ? ` [WAF: ${details.headers.waf}]` : '';
+      
+      html += `
+        <div style="font-family: var(--sans); font-size: 14px; font-weight: 700; color: var(--t2); margin-bottom: 16px; text-align: left; border-bottom: 1px solid var(--border); padding-bottom: 8px; display: flex; align-items: center; gap: 8px;">
+          <span class="material-symbols-outlined" style="color: var(--accent);">hub</span> Exposed Assets Topology Map
+        </div>
+        <div style="text-align: left; padding: 20px; background: rgba(255,255,255,0.01); border: 1px solid var(--border); border-radius: var(--radius-md); overflow-x: auto;">
+          <div style="margin-left: 0px; margin-bottom: 12px; display: flex; align-items: center;">
+            <div style="background: var(--accent-light); border: 1px solid var(--accent-border); padding: 8px 12px; border-radius: var(--radius-sm); color: var(--t1); font-weight: 700; display: inline-flex; align-items: center; gap: 8px; font-size: 13px;">
+              <span class="material-symbols-outlined" style="font-size: 18px; color: var(--accent);">language</span>
+              ${escapeHtml(target)}${escapeHtml(rootWaf)}
+            </div>
+          </div>
+      `;
+      
+      const assets = details.assets || [];
+      if (assets.length === 0) {
+        const ips = details.dns?.a || [];
+        ips.forEach(ip => {
+          html += `
+            <div style="margin-left: 24px; margin-top: 12px; position: relative; padding-left: 16px; border-left: 1px dashed var(--border);">
+              <div style="display: flex; align-items: center; margin-bottom: 8px;">
+                <div style="background: var(--bg-input); border: 1px solid var(--border); padding: 6px 12px; border-radius: var(--radius-sm); color: var(--t2); font-weight: 600; display: inline-flex; align-items: center; gap: 6px; font-size: 12px;">
+                  <span class="material-symbols-outlined" style="font-size: 16px; color: var(--blue);">dns</span>
+                  ${escapeHtml(ip)}
+                </div>
+              </div>
+          `;
+          
+          const ports = details.ports || [];
+          ports.forEach(p => {
+            if (p.ip === ip || p.ip === target) {
+              const bannerStr = p.banner ? ` ➔ ${p.banner}` : '';
+              html += `
+                <div style="margin-left: 24px; margin-top: 6px; padding-left: 12px; border-left: 1px dashed var(--border);">
+                  <div style="background: rgba(255,255,255,0.02); border: 1px solid var(--border); padding: 4px 10px; border-radius: var(--radius-sm); color: var(--t3); display: inline-flex; align-items: center; gap: 6px; font-size: 11px;">
+                    <span class="material-symbols-outlined" style="font-size: 14px; color: var(--green);">router</span>
+                    PORT ${p.port}/${p.service}${escapeHtml(bannerStr)}
+                  </div>
+                </div>
+              `;
+            }
+          });
+          html += `</div>`;
+        });
+      } else {
+        assets.forEach(asset => {
+          html += `
+            <div style="margin-left: 24px; margin-top: 12px; position: relative; padding-left: 16px; border-left: 1px dashed var(--border);">
+              <div style="display: flex; align-items: center; margin-bottom: 8px;">
+                <div style="background: var(--bg-input); border: 1px solid var(--border); padding: 6px 12px; border-radius: var(--radius-sm); color: var(--t2); font-weight: 600; display: inline-flex; align-items: center; gap: 6px; font-size: 12px;">
+                  <span class="material-symbols-outlined" style="font-size: 16px; color: var(--purple);">corporate_fare</span>
+                  ${escapeHtml(asset.fqdn)} (${(asset.ips || []).join(', ')})
+                </div>
+              </div>
+          `;
+          
+          const ports = details.ports || [];
+          ports.forEach(p => {
+            if (asset.ips.includes(p.ip) || p.ip === asset.fqdn) {
+              const bannerStr = p.banner ? ` ➔ ${p.banner}` : '';
+              html += `
+                <div style="margin-left: 24px; margin-top: 6px; padding-left: 12px; border-left: 1px dashed var(--border);">
+                  <div style="background: rgba(255,255,255,0.02); border: 1px solid var(--border); padding: 4px 10px; border-radius: var(--radius-sm); color: var(--t3); display: inline-flex; align-items: center; gap: 6px; font-size: 11px;">
+                    <span class="material-symbols-outlined" style="font-size: 14px; color: var(--green);">router</span>
+                    PORT ${p.port}/${p.service}${escapeHtml(bannerStr)}
+                  </div>
+                </div>
+              `;
+            }
+          });
+          html += `</div>`;
+        });
+      }
+      
+      html += `</div>`;
+      container.innerHTML = html;
+    }
+
+    // ─── RENDER DNS PANE ─────────────────────────────────────────────
+    async function renderDNS() {
+      try {
+        const resp = await fetch('/api/details');
+        if (!resp.ok) return;
+        const details = await resp.json();
+        const d = details.dns || {};
+        const container = document.getElementById('dns-content');
+        if (!d.a && !d.mx && !d.ns) {
+          container.innerHTML = '<p style="color: var(--t3); text-align: center;">No DNS data available</p>';
+          return;
+        }
+        
+        container.innerHTML = `
+          <div class="kv-grid">
+            ${kv('A Records', (d.a || []).join(', ') || '—')}
+            ${kv('AAAA Records', (d.aaaa || []).join(', ') || '—')}
+            ${kv('MX Records', (d.mx || []).map(x => escapeHtml(x)).join('<br>') || '—')}
+            ${kv('NS Records', (d.ns || []).map(x => escapeHtml(x)).join('<br>') || '—')}
+            ${kv('CNAME Records', (d.cname || []).map(x => escapeHtml(x)).join('<br>') || '—')}
+            ${kv('SOA Record', (d.soa || []).join(', ') || '—')}
+          </div>
+          ${d.txt && d.txt.length ? `
+            <div style="margin-top: 24px;">
+              <h3 style="font-size: 13px; font-weight: 700; margin-bottom: 8px;">TXT / SPF / DMARC Records</h3>
+              <div style="display: flex; flex-direction: column; gap: 8px;">
+                ${d.txt.map(t => `<div class="kv-item" style="font-family: var(--mono); font-size: 11px; word-break: break-all;">${escapeHtml(t)}</div>`).join('')}
+              </div>
+            </div>
+          ` : ''}
+        `;
+      } catch (e) {
+        console.error('DNS render error:', e);
+      }
+    }
+
+    // ─── RENDER SSL PANE ─────────────────────────────────────────────
+    async function renderSSL() {
+      try {
+        const resp = await fetch('/api/details');
+        if (!resp.ok) return;
+        const details = await resp.json();
+        const s = details.ssl || {};
+        const container = document.getElementById('ssl-content');
+        if (!s.protocol && !s.cipher) {
+          container.innerHTML = '<p style="color: var(--t3); text-align: center;">No SSL/TLS data available</p>';
+          return;
+        }
+        const daysLeft = s.days_until_expiry;
+        container.innerHTML = `
+          <div class="kv-grid">
+            ${kv('Protocol', s.protocol || '—', s.protocol === 'TLSv1.3' ? 'badge badge-low' : s.protocol === 'TLSv1.2' ? 'badge badge-info' : 'badge badge-high')}
+            ${kv('Cipher Suite', s.cipher || '—')}
+            ${kv('Key Strength', s.bits ? s.bits + ' bits' : '—', s.bits >= 256 ? 'badge badge-low' : 'badge badge-info')}
+            ${kv('Days Until Expiry', daysLeft !== undefined ? daysLeft + ' days' : '—', daysLeft > 60 ? 'badge badge-low' : daysLeft > 0 ? 'badge badge-medium' : 'badge badge-high')}
+            ${kv('Issuer CN', s.issuer?.commonName || s.issuer?.organizationName || '—')}
+            ${kv('Subject CN', s.subject_cn || s.subject?.commonName || '—')}
+            ${kv('Valid From', s.not_before || '—')}
+            ${kv('Valid Until', s.not_after || '—')}
+          </div>
+          ${s.san && s.san.length ? `
+            <div style="margin-top:24px">
+              <h3 style="font-size:13px;font-weight:700;margin-bottom:8px">Subject Alternative Names (${s.san.length})</h3>
+              <div style="display:flex; flex-wrap:wrap; gap:6px">
+                ${s.san.map(n => `<span class="badge badge-info">${escapeHtml(n)}</span>`).join('')}
+              </div>
+            </div>` : ''}
+        `;
+      } catch (e) {
+        console.error('SSL render error:', e);
+      }
+    }
+
+    // ─── RENDER PORTS PANE ───────────────────────────────────────────
+    async function renderPorts() {
+      try {
+        const resp = await fetch('/api/details');
+        if (!resp.ok) return;
+        const details = await resp.json();
+        const ports = details.ports || [];
+        const container = document.getElementById('ports-content');
+        if (!ports.length) {
+          container.innerHTML = '<p style="color: var(--t3); text-align: center;">No open ports discovered</p>';
+          return;
+        }
+        container.innerHTML = `
+          <table class="findings-table">
+            <thead>
+              <tr>
+                <th>Port</th>
+                <th>Service</th>
+                <th>IP</th>
+                <th>Banner / Software</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${ports.map(p => `
+                <tr>
+                  <td style="color: var(--blue); font-weight: 700;">${p.port}</td>
+                  <td>${escapeHtml(p.service)}</td>
+                  <td>${escapeHtml(p.ip)}</td>
+                  <td style="font-family: var(--mono); font-size: 11px; color: var(--t3);">${escapeHtml(p.banner || 'No response banner')}</td>
+                  <td><span class="badge badge-low">OPEN</span></td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        `;
+      } catch (e) {
+        console.error('Ports render error:', e);
+      }
+    }
+
+    // ─── RENDER HEADERS PANE ─────────────────────────────────────────
+    async function renderHeaders() {
+      try {
+        const resp = await fetch('/api/details');
+        if (!resp.ok) return;
+        const details = await resp.json();
+        const h = details.headers || {};
+        const container = document.getElementById('headers-content');
+        if (!h.url) {
+          container.innerHTML = '<p style="color: var(--t3); text-align: center;">No HTTP headers data available</p>';
+          return;
+        }
+        const missing = h.missing_security || [];
+        const secHeaders = ['Strict-Transport-Security', 'Content-Security-Policy', 'X-Frame-Options', 'X-Content-Type-Options', 'Referrer-Policy', 'Permissions-Policy'];
+        
+        container.innerHTML = `
+          <div class="kv-grid" style="margin-bottom: 24px;">
+            ${kv('Server Header', h.server || 'Not disclosed')}
+            ${kv('X-Powered-By', h.powered_by || 'Not disclosed', h.powered_by ? 'badge badge-high' : 'badge badge-low')}
+            ${kv('Status Code', h.status || '—')}
+            ${kv('Target URL', h.url || '—')}
+            ${kv('WAF Detected', h.waf || 'None detected', h.waf ? 'badge badge-low' : '')}
+          </div>
+          
+          <h3 style="font-size: 13px; font-weight: 700; margin-bottom: 12px;">Security Headers Status</h3>
+          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; margin-bottom: 24px;">
+            ${secHeaders.map(hdr => {
+              const isMissing = missing.includes(hdr);
+              return `
+                <div style="display: flex; align-items: center; justify-content: space-between; padding: 12px; background: rgba(255,255,255,0.02); border-radius: 4px; border-left: 3px solid ${isMissing ? 'var(--red)' : 'var(--green)'};">
+                  <div style="font-size: 12px; font-weight: 600; color: var(--t2);">${hdr}</div>
+                  <span class="badge badge-${isMissing ? 'high' : 'low'}">${isMissing ? 'MISSING' : 'PRESENT'}</span>
+                </div>
+              `;
+            }).join('')}
+          </div>
+
+          ${h.cookies && h.cookies.length ? `
+            <h3 style="font-size: 13px; font-weight: 700; margin-bottom: 12px;">Set Cookies Security Audit</h3>
+            <table class="findings-table">
+              <thead>
+                <tr>
+                  <th>Cookie Name</th>
+                  <th>Secure Flag</th>
+                  <th>HttpOnly Flag</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${h.cookies.map(c => `
+                  <tr>
+                    <td style="font-family: var(--mono); font-size: 11px;">${escapeHtml(c.name)}</td>
+                    <td><span class="badge badge-${c.secure ? 'low' : 'high'}">${c.secure ? 'SECURE' : 'INSECURE'}</span></td>
+                    <td><span class="badge badge-${c.httponly ? 'low' : 'high'}">${c.httponly ? 'HTTPONLY' : 'NO HTTPONLY'}</span></td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          ` : ''}
+        `;
+      } catch (e) {
+        console.error('Headers render error:', e);
+      }
+    }
+
+    // ─── RENDER TECH PANE ────────────────────────────────────────────
+    async function renderTech() {
+      try {
+        const resp = await fetch('/api/details');
+        if (!resp.ok) return;
+        const details = await resp.json();
+        const tech = details.tech || {};
+        const container = document.getElementById('tech-content');
+        if (!tech.technologies || !tech.technologies.length) {
+          container.innerHTML = '<p style="color: var(--t3); text-align: center;">No technology stack details detected</p>';
+          return;
+        }
+        
+        container.innerHTML = `
+          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px;">
+            ${tech.technologies.map(t => `
+              <div style="padding: 16px; background: rgba(255,255,255,0.02); border-radius: 6px; border: 1px solid rgba(255,255,255,0.05);">
+                <div style="font-size: 11px; text-transform: uppercase; color: var(--t4); font-weight: 700; margin-bottom: 4px;">${escapeHtml(t.category)}</div>
+                <div style="font-size: 14px; font-weight: 700; color: var(--t1); margin-bottom: 8px;">${escapeHtml(t.name)}</div>
+                <div style="display: flex; justify-content: space-between; align-items: center;">
+                  <span style="font-size: 12px; color: var(--t3);">Version</span>
+                  <span class="badge badge-info">${escapeHtml(t.version)}</span>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        `;
+      } catch (e) {
+        console.error('Tech render error:', e);
+      }
+    }
+
+    // ─── RENDER ASSETS PANE ──────────────────────────────────────────
+    async function renderAssets() {
+      try {
+        const resp = await fetch('/api/details');
+        if (!resp.ok) return;
+        const details = await resp.json();
+        const assets = details.assets || [];
+        const container = document.getElementById('assets-content');
+        if (!assets.length) {
+          container.innerHTML = '<p style="color: var(--t3); text-align: center;">No assets discovered</p>';
+          return;
+        }
+        
+        container.innerHTML = `
+          <div style="font-size: 12px; font-weight: 700; color: var(--t2); margin-bottom: 12px;">${assets.length} LIVE HOSTS/SUBDOMAINS IDENTIFIED</div>
+          <table class="findings-table">
+            <thead>
+              <tr>
+                <th>Subdomain / Host</th>
+                <th>Resolved IP Addresses</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${assets.map(a => `
+                <tr>
+                  <td style="color: var(--blue); font-weight: 600;">${escapeHtml(a.fqdn)}</td>
+                  <td style="font-family: var(--mono); font-size: 12px; color: var(--t2);">${(a.ips || []).join(', ')}</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        `;
+      } catch (e) {
+        console.error('Assets render error:', e);
+      }
+    }
+
+    // ─── RENDER COMPLIANCE PANE ──────────────────────────────────────
+    async function renderCompliance() {
+      try {
+        const resp = await fetch('/api/details');
+        if (!resp.ok) return;
+        const details = await resp.json();
+        const comp = details.compliance || {};
+        const container = document.getElementById('compliance-content');
+        if (!comp || Object.keys(comp).length === 0) {
+          container.innerHTML = '<p style="color: var(--t3); text-align: center;">No compliance audit data available</p>';
+          return;
+        }
+        
+        container.innerHTML = `
+          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px;">
+            ${Object.entries(comp).map(([framework, data]) => {
+              const pass = data.status === 'PASS';
+              const failing = data.failing_requirements || [];
+              return `
+                <div style="padding: 20px; background: rgba(255,255,255,0.02); border-radius: 6px; border: 1px solid rgba(255,255,255,0.05); display: flex; flex-direction: column; justify-content: space-between;">
+                  <div>
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
+                      <h3 style="font-size: 14px; font-weight: 700; color: var(--t1); margin: 0;">${escapeHtml(framework)}</h3>
+                      <span class="badge badge-${pass ? 'low' : 'high'}">${data.status}</span>
+                    </div>
+                    ${failing.length ? `
+                      <div style="font-size: 11px; color: var(--t4); text-transform: uppercase; margin-bottom: 8px;">Failing Requirements (${failing.length})</div>
+                      <ul style="padding-left: 16px; margin: 0; color: var(--t2); font-size: 12px;">
+                        ${failing.map(f => `<li style="margin-bottom: 6px;"><strong style="color: var(--red);">${escapeHtml(f.id)}:</strong> ${escapeHtml(f.requirement)}</li>`).join('')}
+                      </ul>
+                    ` : `
+                      <div style="color: var(--green); font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 4px;">
+                        <span class="material-symbols-outlined" style="font-size: 16px;">check_circle</span> All audited controls compliant
+                      </div>
+                    `}
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `;
+      } catch (e) {
+        console.error('Compliance render error:', e);
+      }
+    }
+
+    // ─── RENDER RISK PANE ────────────────────────────────────────────
+    async function renderRisk() {
+      try {
+        const resp = await fetch('/api/details');
+        if (!resp.ok) return;
+        const details = await resp.json();
+        
+        const tm = details.threat_model || [];
+        const hc = details.hardening_checks || [];
+        const ti = details.threat_intel || [];
+        const container = document.getElementById('risk-content');
+        
+        if (!tm.length && !hc.length && !ti.length) {
+          container.innerHTML = '<p style="color: var(--t3); text-align: center;">No risk assessment data available</p>';
+          return;
+        }
+
+        container.innerHTML = `
+          <!-- Threat Intel Section -->
+          ${ti.length ? `
+            <div style="margin-bottom: 32px;">
+              <h3 style="font-size: 14px; font-weight: 700; color: var(--t1); margin-bottom: 12px; display: flex; align-items: center; gap: 8px;">
+                <span class="material-symbols-outlined" style="color: var(--purple);">security</span> Threat Intelligence (OSINT)
+              </h3>
+              <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px;">
+                ${ti.map(t => `
+                  <div style="padding: 12px; background: rgba(255,255,255,0.02); border-radius: 4px; border-left: 3px solid ${t.severity === 'high' ? 'var(--red)' : t.severity === 'medium' ? 'var(--orange)' : 'var(--blue)'};">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+                      <span style="font-size: 11px; font-weight: 700; color: var(--t3); text-transform: uppercase;">${escapeHtml(t.source)}</span>
+                      <span class="badge badge-${t.severity === 'high' ? 'critical' : t.severity === 'medium' ? 'medium' : 'info'}">${t.severity.toUpperCase()}</span>
+                    </div>
+                    <div style="font-size: 12px; color: var(--t2); font-family: var(--mono);">${escapeHtml(t.detail)}</div>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          ` : ''}
+
+          <!-- Threat Model Section -->
+          ${tm.length ? `
+            <div style="margin-bottom: 32px;">
+              <h3 style="font-size: 14px; font-weight: 700; color: var(--t1); margin-bottom: 12px; display: flex; align-items: center; gap: 8px;">
+                <span class="material-symbols-outlined" style="color: var(--red);">lan</span> STRIDE Threat Modeling
+              </h3>
+              <table class="findings-table">
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>Category</th>
+                    <th>Threat Details</th>
+                    <th>Entry Point / Flow</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${tm.map(t => `
+                    <tr>
+                      <td style="font-weight: 700; color: var(--t3);">${escapeHtml(t.id)}</td>
+                      <td style="font-weight: 600;">${escapeHtml(t.category)}</td>
+                      <td>${escapeHtml(t.threat)}</td>
+                      <td style="font-size: 11px; color: var(--t3); font-family: var(--mono);">${escapeHtml(t.entry_point)} <br> <span style="color: var(--t4);">${escapeHtml(t.data_flow)}</span></td>
+                      <td><span class="badge badge-high">${escapeHtml(t.status)}</span></td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          ` : ''}
+
+          <!-- Hardening Checks Section -->
+          ${hc.length ? `
+            <div style="margin-bottom: 32px;">
+              <h3 style="font-size: 14px; font-weight: 700; color: var(--t1); margin-bottom: 12px; display: flex; align-items: center; gap: 8px;">
+                <span class="material-symbols-outlined" style="color: var(--green);">shield</span> Host Hardening Checklist
+              </h3>
+              <table class="findings-table">
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>Category</th>
+                    <th>Check Name</th>
+                    <th>Status</th>
+                    <th>Recommendation</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${hc.map(h => `
+                    <tr>
+                      <td style="font-weight: 700; color: var(--t3);">${escapeHtml(h.id)}</td>
+                      <td style="font-weight: 600;">${escapeHtml(h.category)}</td>
+                      <td>${escapeHtml(h.name)}</td>
+                      <td><span class="badge badge-high">${escapeHtml(h.status)}</span></td>
+                      <td style="font-size: 12px; color: var(--t2);">${escapeHtml(h.recommendation)}</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          ` : ''}
+        `;
+      } catch (e) {
+        console.error('Risk render error:', e);
+      }
+    }
+
+    // ─── RENDER VULNMGMT PANE ────────────────────────────────────────
+    async function renderVulnMgmt() {
+      try {
+        const [dashResp, findingsResp] = await Promise.all([
+          fetch('/api/vulnmgmt/dashboard'),
+          fetch('/api/findings')
+        ]);
+        
+        if (!dashResp.ok || !findingsResp.ok) return;
+        
+        const dash = await dashResp.json();
+        const findingsData = await findingsResp.json();
+        const findings = findingsData.findings || [];
+        const statuses = findingsData.statuses || {};
+        
+        const container = document.getElementById('vulnmgmt-content');
+        if (!findings.length) {
+          container.innerHTML = '<p style="color: var(--t3); text-align: center;">No vulnerabilities found to manage</p>';
+          return;
+        }
+
+        const statsHtml = `
+          <div class="stats-grid" style="grid-template-columns: repeat(5, 1fr); margin-bottom: 24px;">
+            <div class="stat-card info"><div class="stat-val info">${dash.total || 0}</div><div class="stat-lbl">Total Findings</div></div>
+            <div class="stat-card high"><div class="stat-val high">${dash.open || 0}</div><div class="stat-lbl">Open / In Progress</div></div>
+            <div class="stat-card low"><div class="stat-val low">${dash.resolved || 0}</div><div class="stat-lbl">Resolved / Closed</div></div>
+            <div class="stat-card info"><div class="stat-val info">${dash.remediation_rate || 0}%</div><div class="stat-lbl">Remediation Rate</div></div>
+            <div class="stat-card info"><div class="stat-val info">${dash.mttr_hours !== null ? dash.mttr_hours + 'h' : 'N/A'}</div><div class="stat-lbl">MTTR</div></div>
+          </div>
+        `;
+
+        const listHtml = `
+          <h3 style="font-size: 14px; font-weight: 700; margin-bottom: 12px;">Vulnerability Lifecycle Management</h3>
+          <table class="findings-table">
+            <thead>
+              <tr>
+                <th>Finding</th>
+                <th>Severity</th>
+                <th>Asset</th>
+                <th>Status</th>
+                <th>Management Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${findings.map((f, i) => {
+                const currentStatus = statuses[f.id]?.status || 'open';
+                const currentNote = statuses[f.id]?.note || '';
+                return `
+                  <tr style="vertical-align: middle;">
+                    <td>
+                      <div style="font-weight: 700; color: var(--t1);">${escapeHtml(f.title)}</div>
+                      <div style="font-size: 11px; color: var(--t3);">${escapeHtml(f.cve || 'No CVE')} | CVSS ${escapeHtml(f.cvss || 'N/A')}</div>
+                    </td>
+                    <td><span class="badge badge-${f.sev}">${f.sev.toUpperCase()}</span></td>
+                    <td style="font-size: 11px; color: var(--t3);">${escapeHtml(f.asset || 'N/A')}</td>
+                    <td>
+                      <span class="badge ${['mitigated', 'accepted', 'false_positive'].includes(currentStatus) ? 'badge-low' : currentStatus === 'in_progress' ? 'badge-medium' : 'badge-high'}">
+                        ${currentStatus.replace('_', ' ').toUpperCase()}
+                      </span>
+                    </td>
+                    <td>
+                      <div style="display: flex; gap: 8px; align-items: center;">
+                        <select class="inp" id="status-select-${f.id}" style="padding: 4px; font-size: 12px; width: 130px; height: 28px; margin: 0;">
+                          <option value="open" ${currentStatus === 'open' ? 'selected' : ''}>Open</option>
+                          <option value="in_progress" ${currentStatus === 'in_progress' ? 'selected' : ''}>In Progress</option>
+                          <option value="mitigated" ${currentStatus === 'mitigated' ? 'selected' : ''}>Mitigated</option>
+                          <option value="accepted" ${currentStatus === 'accepted' ? 'selected' : ''}>Accepted Risk</option>
+                          <option value="false_positive" ${currentStatus === 'false_positive' ? 'selected' : ''}>False Positive</option>
+                        </select>
+                        <input type="text" class="inp" id="note-input-${f.id}" placeholder="Audit notes..." value="${escapeHtml(currentNote)}" style="padding: 4px; font-size: 12px; width: 150px; height: 28px; margin: 0;">
+                        <button class="btn-primary" onclick="updateFindingStatus('${f.id}')" style="padding: 0 12px; height: 28px; font-size: 11px; font-weight: 700; margin: 0;">Update</button>
+                      </div>
+                    </td>
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+          </table>
+        `;
+
+        container.innerHTML = statsHtml + listHtml;
+      } catch (e) {
+        console.error('Vulnmgmt render error:', e);
+      }
+    }
+
+    async function updateFindingStatus(fid) {
+      const statusSelect = document.getElementById(`status-select-${fid}`);
+      const noteInput = document.getElementById(`note-input-${fid}`);
+      if (!statusSelect) return;
+      
+      const newStatus = statusSelect.value;
+      const noteText = noteInput ? noteInput.value.trim() : '';
+      
+      try {
+        const resp = await fetch(`/api/findings/${fid}/status`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ status: newStatus, note: noteText })
+        });
+        
+        if (resp.ok) {
+          showNotification('Success', 'Finding status updated successfully', 'success');
+          // Refresh views
+          renderVulnMgmt();
+          await loadFindings();
+        } else {
+          const err = await resp.json();
+          showNotification('Error', err.message || 'Failed to update status', 'error');
+        }
+      } catch (e) {
+        showNotification('Error', e.message, 'error');
+      }
+    }
+
+    // ─── RENDER FIREWALL PANE ────────────────────────────────────────
+    async function renderFirewall() {
+      try {
+        const resp = await fetch('/api/details');
+        if (!resp.ok) return;
+        const details = await resp.json();
+        const fw = details.firewall || {};
+        const container = document.getElementById('firewall-content');
+        if (!fw.waf_detected || fw.waf_detected.length === 0) {
+          container.innerHTML = '<p style="color: var(--t3); text-align: center;">No firewall data available</p>';
+          return;
+        }
+        const wafHtml = (fw.waf_detected || []).map(w => {
+          const conf = fw.waf_confidence?.[w];
+          const tooltip = conf ? ` (${conf.score}% conf: ${(conf.evidence||[]).join(', ')})` : '';
+          return `<span class="badge badge-info" title="${escapeHtml(tooltip)}">${escapeHtml(w)}${tooltip}</span>`;
+        }).join('<br>');
+        const bypassHtml = (fw.bypass_techniques || []).map(b => `
+          <tr><td>${escapeHtml(b.header)}</td><td>${escapeHtml(b.value)}</td><td>${b.status}</td><td>${escapeHtml(b.note)}</td></tr>
+        `).join('');
+        const caseHtml = (fw.case_bypass || []).map(c => `
+          <tr><td>${escapeHtml(c.path)}</td><td>${c.status}</td></tr>
+        `).join('');
+        const evaHtml = Object.entries(fw.evasion_testing || {}).map(([k,v]) => `
+          <div class="kv-item" style="${v.vulnerable ? 'border-color:var(--orange)' : ''}">
+            <div class="kv-key">${escapeHtml(k)}</div>
+            <div class="kv-val">${v.payloads_tested} payloads, ${v.evasions} evasions (${v.evasion_rate}%) ${v.vulnerable ? '⚠ VULNERABLE' : '✓'}</div>
+          </div>
+        `).join('');
+        container.innerHTML = `
+          <div class="stats-grid" style="grid-template-columns:repeat(4,1fr)">
+            <div class="stat-card info"><div class="stat-val info">${fw.summary?.waf_count || 0}</div><div class="stat-lbl">WAFs Detected</div></div>
+            <div class="stat-card info"><div class="stat-val info">${fw.summary?.bypass_count || 0}</div><div class="stat-lbl">Bypasses Found</div></div>
+            <div class="stat-card info"><div class="stat-val info">${fw.summary?.evadable_techniques || 0}</div><div class="stat-lbl">Evadable Techniques</div></div>
+            <div class="stat-card ${fw.summary?.overall_evasion_risk === 'High' ? 'high' : 'info'}"><div class="stat-val ${fw.summary?.overall_evasion_risk === 'High' ? 'high' : 'info'}">${fw.summary?.overall_evasion_risk || 'Low'}</div><div class="stat-lbl">Evasion Risk</div></div>
+          </div>
+          <div class="kv-grid" style="margin-bottom:16px"><div class="kv-item"><div class="kv-key">WAFs Detected</div><div class="kv-val">${wafHtml || 'None'}</div></div></div>
+          ${evaHtml ? `<h3 style="font-size:13px;font-weight:700;margin:16px 0 8px">Evasion Technique Tests</h3><div class="kv-grid">${evaHtml}</div>` : ''}
+          ${bypassHtml ? `<h3 style="font-size:13px;font-weight:700;margin:16px 0 8px">IP Spoofing Bypasses</h3><table class="findings-table"><thead><tr><th>Header</th><th>Value</th><th>Status</th><th>Note</th></tr></thead><tbody>${bypassHtml}</tbody></table>` : ''}
+          ${caseHtml ? `<h3 style="font-size:13px;font-weight:700;margin:16px 0 8px">Case Sensitivity Bypasses</h3><table class="findings-table"><thead><tr><th>Path</th><th>Status</th></tr></thead><tbody>${caseHtml}</tbody></table>` : ''}
+        `;
+      } catch (e) { console.error('Firewall render error:', e); }
+    }
+
+    // ─── RENDER BOT CHECK PANE ──────────────────────────────────────
+    async function renderBotCheck() {
+      try {
+        const resp = await fetch('/api/details');
+        if (!resp.ok) return;
+        const details = await resp.json();
+        const bot = details.botcheck || {};
+        const container = document.getElementById('botcheck-content');
+        if (!bot.anti_bot_detected || bot.anti_bot_detected.length === 0) {
+          container.innerHTML = '<p style="color: var(--t3); text-align: center;">No bot detection data available</p>';
+          return;
+        }
+        const antiHtml = (bot.anti_bot_detected || []).map(a => `<span class="badge badge-high">${escapeHtml(a)}</span>`).join(' ');
+        const rateHtml = Object.entries(bot.rate_limiting || {}).map(([k,v]) => `<div class="kv-item"><div class="kv-key">${escapeHtml(k)}</div><div class="kv-val">${escapeHtml(v)}</div></div>`).join('');
+        const stuffing = bot.credential_stuffing || {};
+        const scraping = bot.scraping_test || {};
+        container.innerHTML = `
+          <div class="stats-grid" style="grid-template-columns:repeat(4,1fr)">
+            <div class="stat-card info"><div class="stat-val info">${bot.summary?.mechanisms || 0}</div><div class="stat-lbl">Mechanisms</div></div>
+            <div class="stat-card info"><div class="stat-val info">${bot.summary?.has_challenge ? 'Yes' : 'No'}</div><div class="stat-lbl">Has Challenge</div></div>
+            <div class="stat-card info"><div class="stat-val info">${bot.summary?.has_rate_limit ? 'Yes' : 'No'}</div><div class="stat-lbl">Rate Limited</div></div>
+            <div class="stat-card ${(stuffing.vulnerable || scraping.block_rate < 20) ? 'high' : 'info'}"><div class="stat-val ${(stuffing.vulnerable || scraping.block_rate < 20) ? 'high' : 'info'}">${stuffing.block_rate || 0}% / ${scraping.block_rate || 0}%</div><div class="stat-lbl">Stuffing / Scrape Block</div></div>
+          </div>
+          <div class="kv-grid" style="margin-bottom:16px"><div class="kv-item"><div class="kv-key">Anti-Bot Mechanisms</div><div class="kv-val">${antiHtml || 'None'}</div></div></div>
+          ${rateHtml ? `<h3 style="font-size:13px;font-weight:700;margin:16px 0 8px">Rate Limiting Headers</h3><div class="kv-grid">${rateHtml}</div>` : ''}
+          <h3 style="font-size:13px;font-weight:700;margin:16px 0 8px">Credential Stuffing Simulation</h3>
+          <div class="stats-grid" style="grid-template-columns:repeat(4,1fr)">
+            <div class="stat-card info"><div class="stat-val info">${stuffing.total_attempts || 0}</div><div class="stat-lbl">Attempts</div></div>
+            <div class="stat-card info"><div class="stat-val info">${stuffing.blocked || 0}</div><div class="stat-lbl">Blocked</div></div>
+            <div class="stat-card ${stuffing.successful > 0 ? 'critical' : 'info'}"><div class="stat-val ${stuffing.successful > 0 ? 'critical' : 'info'}">${stuffing.successful || 0}</div><div class="stat-lbl">Successful</div></div>
+            <div class="stat-card ${stuffing.vulnerable ? 'high' : 'info'}"><div class="stat-val ${stuffing.vulnerable ? 'high' : 'info'}">${stuffing.block_rate || 0}%</div><div class="stat-lbl">Block Rate</div></div>
+          </div>
+          <h3 style="font-size:13px;font-weight:700;margin:16px 0 8px">Web Scraping Protection</h3>
+          <div class="stats-grid" style="grid-template-columns:repeat(3,1fr)">
+            <div class="stat-card info"><div class="stat-val info">${scraping.total_requests || 0}</div><div class="stat-lbl">Requests</div></div>
+            <div class="stat-card info"><div class="stat-val info">${scraping.blocked || 0}</div><div class="stat-lbl">Blocked</div></div>
+            <div class="stat-card ${scraping.block_rate < 20 ? 'high' : 'info'}"><div class="stat-val ${scraping.block_rate < 20 ? 'high' : 'info'}">${scraping.block_rate || 0}%</div><div class="stat-lbl">Block Rate</div></div>
+          </div>
+        `;
+      } catch (e) { console.error('Bot render error:', e); }
+    }
+
+    // ─── RENDER DDOS PANE ────────────────────────────────────────────
+    async function renderDDoS() {
+      try {
+        const resp = await fetch('/api/details');
+        if (!resp.ok) return;
+        const details = await resp.json();
+        const ddos = details.ddos || {};
+        const container = document.getElementById('ddos-content');
+        if (!ddos.protection_detected || ddos.protection_detected.length === 0) {
+          container.innerHTML = '<p style="color: var(--t3); text-align: center;">No DDoS assessment data available</p>';
+          return;
+        }
+        const protHtml = (ddos.protection_detected || []).map(p => `<span class="badge badge-info">${escapeHtml(p)}</span>`).join(' ');
+        const recHtml = (ddos.recommendations || []).map(r => `<li style="color:var(--t2);font-size:12px;margin-bottom:6px">${escapeHtml(r)}</li>`).join('');
+        const stress = ddos.rate_limit_stress || {};
+        const exhaustion = ddos.resource_exhaustion || {};
+        const amp = ddos.amplification_risk || {};
+        const exHtml = Object.entries(exhaustion).map(([k,v]) => `
+          <div class="kv-item" style="${v.vulnerable ? 'border-color:var(--red)' : ''}">
+            <div class="kv-key">${escapeHtml(k)}</div>
+            <div class="kv-val">Status: ${v.status} | Time: ${v.response_time || '?'}s ${v.vulnerable ? '⚠ VULNERABLE' : '✓'}</div>
+          </div>
+        `).join('');
+        const ampHtml = Object.entries(amp).map(([k,v]) => `
+          <tr><td>${escapeHtml(k)}</td><td>${v.port}</td><td><span class="badge ${v.open ? 'badge-high' : 'badge-info'}">${v.open ? 'OPEN' : 'Closed'}</span></td><td>${escapeHtml(v.risk || 'N/A')}</td></tr>
+        `).join('');
+        const statusDistHtml = Object.entries(stress.status_distribution || {}).map(([k,v]) => `${k}: ${v}`).join(', ');
+        container.innerHTML = `
+          <div class="stats-grid" style="grid-template-columns:repeat(4,1fr)">
+            <div class="stat-card ${ddos.summary?.protection_level === 'Poor' ? 'high' : 'info'}"><div class="stat-val ${ddos.summary?.protection_level === 'Poor' ? 'high' : 'info'}">${escapeHtml(ddos.summary?.protection_level || 'Unknown')}</div><div class="stat-lbl">Protection Level</div></div>
+            <div class="stat-card info"><div class="stat-val info">${ddos.summary?.has_cdn ? 'Yes' : 'No'}</div><div class="stat-lbl">CDN Detected</div></div>
+            <div class="stat-card ${stress.block_rate < 30 ? 'high' : 'info'}"><div class="stat-val ${stress.block_rate < 30 ? 'high' : 'info'}">${stress.block_rate || 0}%</div><div class="stat-lbl">Stress Block Rate</div></div>
+            <div class="stat-card ${ddos.summary?.resource_exhaustion_risk === 'Yes' ? 'high' : 'info'}"><div class="stat-val ${ddos.summary?.resource_exhaustion_risk === 'Yes' ? 'high' : 'info'}">${ddos.summary?.resource_exhaustion_risk || 'No'}</div><div class="stat-lbl">Exhaustion Risk</div></div>
+          </div>
+          <div class="kv-grid" style="margin-bottom:16px"><div class="kv-item"><div class="kv-key">Protection Mechanisms</div><div class="kv-val">${protHtml || 'None detected'}</div></div></div>
+          ${ddos.cdn_detected ? `<div class="kv-grid" style="margin-bottom:16px"><div class="kv-item"><div class="kv-key">CDN Provider</div><div class="kv-val">${escapeHtml(ddos.cdn_detected)}</div></div></div>` : ''}
+          ${stress.total ? `<h3 style="font-size:13px;font-weight:700;margin:16px 0 8px">Rate Limiting Stress Test (${stress.total} concurrent requests)</h3><div class="stats-grid" style="grid-template-columns:repeat(3,1fr)"><div class="stat-card info"><div class="stat-val info">${stress.blocked || 0}</div><div class="stat-lbl">Blocked</div></div><div class="stat-card info"><div class="stat-val info">${stress.block_rate || 0}%</div><div class="stat-lbl">Block Rate</div></div><div class="stat-card info"><div class="stat-val info">${escapeHtml(statusDistHtml)}</div><div class="stat-lbl">Status Dist</div></div></div>` : ''}
+          ${exHtml ? `<h3 style="font-size:13px;font-weight:700;margin:16px 0 8px">Resource Exhaustion</h3><div class="kv-grid">${exHtml}</div>` : ''}
+          ${ampHtml ? `<h3 style="font-size:13px;font-weight:700;margin:16px 0 8px">Amplification Risk (Open Ports)</h3><table class="findings-table"><thead><tr><th>Service</th><th>Port</th><th>Status</th><th>Risk</th></tr></thead><tbody>${ampHtml}</tbody></table>` : ''}
+          ${recHtml ? `<h3 style="font-size:13px;font-weight:700;margin:16px 0 8px">Recommendations</h3><ul style="padding-left:20px">${recHtml}</ul>` : ''}
+        `;
+      } catch (e) { console.error('DDoS render error:', e); }
+    }
+
+    // ─── TAB DISPATCHER ──────────────────────────────────────────────
+    async function refreshCurrentTab() {
+      const tab = state.currentTab;
+      if (tab === 'dashboard') {
+        try {
+          const resp = await fetch('/api/details');
+          if (resp.ok) {
+            const details = await resp.json();
+            renderDashboardContent(details);
+          }
+        } catch (e) {
+          console.error(e);
+        }
+      }
+      else if (tab === 'firewall') renderFirewall();
+      else if (tab === 'botcheck') renderBotCheck();
+      else if (tab === 'ddos') renderDDoS();
+      else if (tab === 'dns') renderDNS();
+      else if (tab === 'ssl') renderSSL();
+      else if (tab === 'ports') renderPorts();
+      else if (tab === 'headers') renderHeaders();
+      else if (tab === 'tech') renderTech();
+      else if (tab === 'assets') renderAssets();
+      else if (tab === 'compliance') renderCompliance();
+      else if (tab === 'risk') renderRisk();
+      else if (tab === 'vulnmgmt') renderVulnMgmt();
+    }
+
+    // Patch selectTab to load detail data when switching to our panes
+    const origSelect = selectTab;
+    selectTab = function(tab) {
+      origSelect(tab);
+      state.currentTab = tab;
+      refreshCurrentTab();
+    };
+  </script>
+</body>
+</html>
