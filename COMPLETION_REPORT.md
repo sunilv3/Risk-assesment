@@ -373,7 +373,7 @@ Header:             28px
 cd c:\Users\sunilvikas.s\Downloads\infosec\files
 python app.py
 # Visit: http://127.0.0.1:8080/
-# Login: admin / prodapt2024
+# Login: admin / (check server console for generated password or set ADMIN_PASSWORD env var)
 ```
 
 ### First Scan
@@ -520,7 +520,7 @@ The INFOSEC platform now has a **professional-grade, fully functional user inter
 **Thank you for choosing INFOSEC! 🛡️**
 
 Visit: http://127.0.0.1:8080/  
-Login: admin / prodapt2024  
+Login: admin / (check server console for generated password or set ADMIN_PASSWORD env var)  
 Start scanning: Enter a domain and click START SCAN
 
 **Enjoy!** ✨

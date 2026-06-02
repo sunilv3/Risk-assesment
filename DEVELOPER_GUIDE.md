@@ -15,7 +15,7 @@ python app.py
 
 # Access the app
 # Open: http://127.0.0.1:8080/
-# Login: admin / prodapt2024
+# Login: admin / (check server console for generated password or set ADMIN_PASSWORD env var)
 ```
 
 ---

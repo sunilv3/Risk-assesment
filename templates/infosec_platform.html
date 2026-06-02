@@ -588,7 +588,7 @@
       border: 1px solid var(--border);
       border-radius: var(--radius-lg);
       width: 90%;
-      max-width: 600px;
+      max-width: 720px;
       max-height: 80vh;
       display: flex;
       flex-direction: column;
@@ -704,6 +704,91 @@
       word-break: break-all;
     }
 
+    /* ─── RISK ASSESSMENT STYLES ─── */
+    .risk-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    .risk-table th { text-align: left; padding: 10px 12px; color: var(--t3); font-size: 10px; text-transform: uppercase; letter-spacing: 0.5px; border-bottom: 1px solid var(--border); position: sticky; top: 0; background: var(--bg-card); z-index: 1; }
+    .risk-table td { padding: 10px 12px; border-bottom: 1px solid var(--border); color: var(--t2); vertical-align: top; }
+    .risk-table tr:hover td { background: var(--accent-light); }
+    .risk-table .risk-id { font-family: var(--mono); color: var(--blue); font-weight: 700; cursor: pointer; }
+    .risk-table .risk-id:hover { text-decoration: underline; }
+    .risk-pill { display: inline-block; padding: 3px 8px; border-radius: 3px; font-size: 10px; font-weight: 700; text-transform: uppercase; }
+    .risk-pill.critical { background: rgba(220,38,38,0.15); color: var(--red); }
+    .risk-pill.high     { background: rgba(234,88,12,0.15); color: var(--orange); }
+    .risk-pill.medium   { background: rgba(202,138,4,0.15); color: var(--yellow); }
+    .risk-pill.low      { background: rgba(22,163,74,0.15); color: var(--green); }
+    .risk-pill.info     { background: rgba(107,107,130,0.15); color: var(--t3); }
+    .risk-score-delta { font-size: 10px; color: var(--t3); }
+    .risk-score-delta .arrow { color: var(--green); }
+    .risk-score-delta.bad .arrow { color: var(--red); }
+
+    .kpi-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 12px 14px; }
+    .kpi-card .kpi-label { font-size: 10px; color: var(--t3); text-transform: uppercase; letter-spacing: 0.5px; font-weight: 700; }
+    .kpi-card .kpi-value { font-size: 24px; font-weight: 800; color: var(--t1); margin-top: 4px; }
+    .kpi-card .kpi-sub { font-size: 10px; color: var(--t3); margin-top: 2px; }
+    .kpi-card.critical { border-left: 3px solid var(--red); }
+    .kpi-card.high     { border-left: 3px solid var(--orange); }
+    .kpi-card.medium   { border-left: 3px solid var(--yellow); }
+    .kpi-card.low      { border-left: 3px solid var(--green); }
+    .kpi-card.info     { border-left: 3px solid var(--blue); }
+
+    .heatmap-svg { display: block; }
+    .heatmap-cell { stroke: var(--border); stroke-width: 1; cursor: pointer; transition: opacity 0.15s; }
+    .heatmap-cell:hover { opacity: 0.75; }
+    .heatmap-cell.empty { fill: var(--bg-input); }
+    .heatmap-label { font-size: 11px; font-weight: 700; fill: var(--t1); text-anchor: middle; dominant-baseline: middle; pointer-events: none; }
+    .heatmap-axis  { font-size: 11px; font-weight: 700; fill: var(--t3); }
+    .heatmap-count { font-size: 13px; font-weight: 800; fill: #fff; text-anchor: middle; dominant-baseline: middle; pointer-events: none; }
+    .heatmap-count.zero { fill: var(--t3); }
+
+    .kri-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 14px; border-left-width: 4px; }
+    .kri-card.green { border-left-color: var(--green); }
+    .kri-card.amber { border-left-color: var(--yellow); }
+    .kri-card.red   { border-left-color: var(--red); }
+    .kri-card .kri-name { font-size: 13px; font-weight: 700; color: var(--t1); }
+    .kri-card .kri-desc { font-size: 11px; color: var(--t3); margin-top: 4px; line-height: 1.4; }
+    .kri-card .kri-value { font-size: 28px; font-weight: 800; margin-top: 10px; }
+    .kri-card.green .kri-value { color: var(--green); }
+    .kri-card.amber .kri-value { color: var(--yellow); }
+    .kri-card.red   .kri-value { color: var(--red); }
+    .kri-card .kri-thresholds { font-size: 10px; color: var(--t3); margin-top: 8px; display: flex; gap: 8px; }
+    .kri-card .kri-thresholds span { padding: 2px 6px; border-radius: 3px; background: var(--bg-input); }
+
+    .form-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
+    .form-field { display: flex; flex-direction: column; gap: 4px; }
+    .form-field.full { grid-column: 1 / -1; }
+    .form-field label { font-size: 10px; color: var(--t3); text-transform: uppercase; letter-spacing: 0.5px; font-weight: 700; }
+    .form-field input, .form-field select, .form-field textarea {
+      background: var(--bg-input); border: 1px solid var(--border); border-radius: var(--radius-sm);
+      color: var(--t1); padding: 8px 10px; font-size: 12px; font-family: var(--sans);
+    }
+    .form-field input:focus, .form-field select:focus, .form-field textarea:focus {
+      outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-light);
+    }
+    .form-field textarea { min-height: 60px; resize: vertical; }
+    .score-preview { padding: 12px; background: var(--bg-input); border-radius: var(--radius-sm); border: 1px dashed var(--border); }
+    .score-preview .row { display: flex; justify-content: space-between; align-items: center; font-size: 12px; padding: 3px 0; }
+    .score-preview .row .lbl { color: var(--t3); }
+    .score-preview .row .val { font-weight: 700; }
+
+    .crit-pill { display: inline-block; padding: 2px 6px; border-radius: 3px; font-size: 9px; font-weight: 700; background: var(--bg-input); color: var(--t2); margin-right: 2px; }
+    .crit-pill.tier-1 { background: rgba(220,38,38,0.15); color: var(--red); }
+    .crit-pill.tier-2 { background: rgba(234,88,12,0.15); color: var(--orange); }
+    .crit-pill.tier-3 { background: rgba(202,138,4,0.15); color: var(--yellow); }
+    .crit-pill.tier-4 { background: rgba(37,99,235,0.15); color: var(--blue); }
+    .crit-pill.tier-5 { background: rgba(107,107,130,0.15); color: var(--t3); }
+    .data-class-pill { display: inline-block; padding: 2px 6px; border-radius: 3px; font-size: 9px; font-weight: 700; text-transform: uppercase; }
+    .data-class-pill.public    { background: rgba(22,163,74,0.15); color: var(--green); }
+    .data-class-pill.internal  { background: rgba(37,99,235,0.15); color: var(--blue); }
+    .data-class-pill.confidential { background: rgba(202,138,4,0.15); color: var(--yellow); }
+    .data-class-pill.restricted { background: rgba(220,38,38,0.15); color: var(--red); }
+    .data-class-pill.pii { background: rgba(124,58,237,0.15); color: var(--purple); }
+
+    .treatment-pill { display: inline-block; padding: 2px 6px; border-radius: 3px; font-size: 9px; font-weight: 700; text-transform: uppercase; }
+    .treatment-pill.mitigate { background: rgba(37,99,235,0.15); color: var(--blue); }
+    .treatment-pill.accept   { background: rgba(107,107,130,0.15); color: var(--t3); }
+    .treatment-pill.transfer { background: rgba(124,58,237,0.15); color: var(--purple); }
+    .treatment-pill.avoid    { background: rgba(220,38,38,0.15); color: var(--red); }
+
     /* ─── RESPONSIVE ──────────– */
     @media (max-width: 1200px) {
       .left-panel { width: 240px; }
@@ -771,6 +856,10 @@
         <span class="material-symbols-outlined">memory</span>
         Tech
       </a>
+      <a class="menu-item" onclick="selectTab('crawl')">
+        <span class="material-symbols-outlined">spider</span>
+        Crawl
+      </a>
     </div>
 
     <div class="sidebar-section">Security</div>
@@ -799,8 +888,47 @@
         <span class="material-symbols-outlined">landslide</span>
         DDoS
       </a>
+      <a class="menu-item" onclick="selectTab('waffp')">
+        <span class="material-symbols-outlined">fingerprint</span>
+        WAF FP
+      </a>
+      <a class="menu-item" onclick="selectTab('apisec')">
+        <span class="material-symbols-outlined">api</span>
+        API Sec
+      </a>
+      <a class="menu-item" onclick="selectTab('secrets')">
+        <span class="material-symbols-outlined">key</span>
+        Secrets
+      </a>
+      <a class="menu-item" onclick="selectTab('headeradv')">
+        <span class="material-symbols-outlined">http</span>
+        Headers+
+      </a>
     </div>
 
+    <div class="sidebar-section">Risk Management</div>
+    <div class="sidebar-menu">
+      <a class="menu-item" onclick="selectTab('risk-register')">
+        <span class="material-symbols-outlined">fact_check</span>
+        Risk Register
+      </a>
+      <a class="menu-item" onclick="selectTab('risk-heatmap')">
+        <span class="material-symbols-outlined">grid_on</span>
+        Heatmap
+      </a>
+      <a class="menu-item" onclick="selectTab('risk-assets')">
+        <span class="material-symbols-outlined">inventory_2</span>
+        Assets
+      </a>
+      <a class="menu-item" onclick="selectTab('risk-kri')">
+        <span class="material-symbols-outlined">speed</span>
+        KRIs
+      </a>
+      <a class="menu-item" onclick="selectTab('risk-controls')">
+        <span class="material-symbols-outlined">policy</span>
+        Controls
+      </a>
+    </div>
     <div class="sidebar-section">Tools</div>
     <div class="sidebar-menu">
       <a class="menu-item" onclick="selectTab('exports')">
@@ -1065,6 +1193,19 @@
           </div>
         </div>
 
+        <!-- CRAWL TAB -->
+        <div class="pane" id="pane-crawl">
+          <div class="content-header">
+            <div class="content-title">Web Crawler</div>
+            <div class="content-subtitle">Discovered URLs, forms, inputs, and sensitive files</div>
+          </div>
+          <div class="content-body">
+            <div id="crawl-content" style="color: var(--t3); text-align: center; padding: 40px 0;">
+              <p>Run a scan to crawl the target</p>
+            </div>
+          </div>
+        </div>
+
         <!-- VULN MGMT TAB -->
         <div class="pane" id="pane-vulnmgmt">
           <div class="content-header">
@@ -1143,6 +1284,58 @@
           </div>
         </div>
 
+        <!-- WAF FINGERPRINT TAB -->
+        <div class="pane" id="pane-waffp">
+          <div class="content-header">
+            <div class="content-title">WAF Fingerprint</div>
+            <div class="content-subtitle">Advanced WAF detection, confidence scoring, and bypass analysis</div>
+          </div>
+          <div class="content-body">
+            <div id="waffp-content" style="color: var(--t3); text-align: center; padding: 40px 0;">
+              <p>Run a scan to fingerprint WAF/WAFs</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- API SECURITY TAB -->
+        <div class="pane" id="pane-apisec">
+          <div class="content-header">
+            <div class="content-title">API Security</div>
+            <div class="content-subtitle">REST/GraphQL endpoint discovery, auth testing, BOLA/IDOR detection</div>
+          </div>
+          <div class="content-body">
+            <div id="apisec-content" style="color: var(--t3); text-align: center; padding: 40px 0;">
+              <p>Run a scan to test API security</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- SECRETS SCAN TAB -->
+        <div class="pane" id="pane-secrets">
+          <div class="content-header">
+            <div class="content-title">Secrets & Credentials</div>
+            <div class="content-subtitle">Exposed .env files, API keys, credentials, git repos, source maps</div>
+          </div>
+          <div class="content-body">
+            <div id="secrets-content" style="color: var(--t3); text-align: center; padding: 40px 0;">
+              <p>Run a scan to find exposed secrets</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- ADVANCED HEADERS TAB -->
+        <div class="pane" id="pane-headeradv">
+          <div class="content-header">
+            <div class="content-title">Advanced Headers</div>
+            <div class="content-subtitle">CSP analysis, cookie security audit, HSTS, cross-origin policies</div>
+          </div>
+          <div class="content-body">
+            <div id="headeradv-content" style="color: var(--t3); text-align: center; padding: 40px 0;">
+              <p>Run a scan for advanced header analysis</p>
+            </div>
+          </div>
+        </div>
+
         <!-- TERMINAL TAB -->
         <div class="pane" id="pane-terminal">
           <div class="content-header">
@@ -1155,6 +1348,95 @@
         </div>
 
         <!-- EXPORTS TAB -->
+        <!-- RISK REGISTER -->
+        <div class="pane" id="pane-risk-register">
+          <div class="content-header" style="display:flex;align-items:center;justify-content:space-between;">
+            <div>
+              <div class="content-title">Risk Register</div>
+              <div class="content-subtitle">Inherent &amp; residual risk with treatment workflow</div>
+            </div>
+            <div style="display:flex;gap:8px;">
+              <button class="btn-secondary" onclick="riskAutoPopulate()">Auto-populate from findings</button>
+              <button class="btn-secondary" onclick="riskExport('csv')">CSV</button>
+              <button class="btn-secondary" onclick="riskExport('markdown')">MD</button>
+              <button class="btn-primary" onclick="openRiskModal()">+ New Risk</button>
+            </div>
+          </div>
+          <div class="content-body">
+            <div id="risk-register-toolbar" style="display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap;">
+              <label style="font-size:11px;color:var(--t3);">Methodology:</label>
+              <select id="risk-meth-filter" class="form-input" style="width:140px;" onchange="loadRiskRegister()">
+                <option value="all">All</option><option value="NIST">NIST 800-30</option><option value="ISO">ISO 27005</option><option value="FAIR">FAIR (quantitative)</option>
+              </select>
+              <label style="font-size:11px;color:var(--t3);">Level:</label>
+              <select id="risk-level-filter" class="form-input" style="width:120px;" onchange="loadRiskRegister()">
+                <option value="all">All</option><option value="Critical">Critical</option><option value="High">High</option><option value="Medium">Medium</option><option value="Low">Low</option>
+              </select>
+              <label style="font-size:11px;color:var(--t3);">Treatment:</label>
+              <select id="risk-treatment-filter" class="form-input" style="width:120px;" onchange="loadRiskRegister()">
+                <option value="all">All</option><option value="mitigate">Mitigate</option><option value="accept">Accept</option><option value="transfer">Transfer</option><option value="avoid">Avoid</option>
+              </select>
+              <input id="risk-search" class="form-input" style="width:200px;" placeholder="Search title/asset/owner" oninput="loadRiskRegister()">
+              <span id="risk-count" style="margin-left:auto;font-size:11px;color:var(--t3);"></span>
+            </div>
+            <div id="risk-kpi-row" style="display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-bottom:14px;"></div>
+            <div id="risk-register-table" style="overflow:auto;max-height:calc(100vh - 360px);"></div>
+          </div>
+        </div>
+
+        <!-- RISK HEATMAP -->
+        <div class="pane" id="pane-risk-heatmap">
+          <div class="content-header">
+            <div class="content-title">Risk Heatmap (5×5)</div>
+            <div class="content-subtitle">Residual risk distribution by Likelihood × Impact</div>
+          </div>
+          <div class="content-body">
+            <div style="display:flex;gap:24px;flex-wrap:wrap;align-items:flex-start;">
+              <div id="risk-heatmap-svg" style="background:var(--bg-card);border:1px solid var(--border);border-radius:8px;padding:16px;"></div>
+              <div style="flex:1;min-width:320px;">
+                <div style="font-size:12px;font-weight:700;color:var(--t1);margin-bottom:8px;">Top Risks (by residual score)</div>
+                <div id="risk-heatmap-top" style="background:var(--bg-card);border:1px solid var(--border);border-radius:8px;padding:12px;max-height:400px;overflow:auto;"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ASSET INVENTORY -->
+        <div class="pane" id="pane-risk-assets">
+          <div class="content-header" style="display:flex;align-items:center;justify-content:space-between;">
+            <div>
+              <div class="content-title">Asset Inventory</div>
+              <div class="content-subtitle">Business assets, criticality &amp; data classification</div>
+            </div>
+            <button class="btn-primary" onclick="openAssetModal()">+ New Asset</button>
+          </div>
+          <div class="content-body">
+            <div id="risk-asset-table" style="overflow:auto;max-height:calc(100vh - 260px);"></div>
+          </div>
+        </div>
+
+        <!-- KRI DASHBOARD -->
+        <div class="pane" id="pane-risk-kri">
+          <div class="content-header">
+            <div class="content-title">Key Risk Indicators (KRIs)</div>
+            <div class="content-subtitle">Forward-looking risk metrics with green/amber/red thresholds</div>
+          </div>
+          <div class="content-body">
+            <div id="risk-kri-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px;"></div>
+          </div>
+        </div>
+
+        <!-- CONTROLS LIBRARY -->
+        <div class="pane" id="pane-risk-controls">
+          <div class="content-header">
+            <div class="content-title">Control Library</div>
+            <div class="content-subtitle">Baseline controls mapped to NIST 800-53</div>
+          </div>
+          <div class="content-body">
+            <div id="risk-controls-table" style="overflow:auto;max-height:calc(100vh - 260px);"></div>
+          </div>
+        </div>
+
         <div class="pane" id="pane-exports">
           <div class="content-header">
             <div class="content-title">Export Results</div>
@@ -1194,6 +1476,36 @@
       <div class="modal-body" id="modal-body"></div>
       <div class="modal-footer">
         <button class="btn-secondary" onclick="closeModal()">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- RISK MODAL -->
+  <div class="modal-backdrop" id="risk-modal-backdrop" style="display:none;">
+    <div class="modal" style="max-width:860px;">
+      <div class="modal-header">
+        <div class="modal-title" id="risk-modal-title">New Risk</div>
+        <button class="modal-close" onclick="closeRiskModal()">&times;</button>
+      </div>
+      <div class="modal-body" id="risk-modal-body"></div>
+      <div class="modal-footer">
+        <button class="btn-secondary" onclick="closeRiskModal()">Cancel</button>
+        <button class="btn-primary" id="risk-save-btn" onclick="saveRisk()">Save Risk</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ASSET MODAL -->
+  <div class="modal-backdrop" id="asset-modal-backdrop" style="display:none;">
+    <div class="modal" style="max-width:640px;">
+      <div class="modal-header">
+        <div class="modal-title" id="asset-modal-title">New Asset</div>
+        <button class="modal-close" onclick="closeAssetModal()">&times;</button>
+      </div>
+      <div class="modal-body" id="asset-modal-body"></div>
+      <div class="modal-footer">
+        <button class="btn-secondary" onclick="closeAssetModal()">Cancel</button>
+        <button class="btn-primary" id="asset-save-btn" onclick="saveAsset()">Save Asset</button>
       </div>
     </div>
   </div>
@@ -1272,12 +1584,12 @@
 
       if (filtered.length > 0) {
         tbody.innerHTML = filtered.map(f => `
-          <tr>
+          <tr onclick="showFindingDetail('${f.id}')" style="cursor:pointer">
             <td><span class="badge badge-${f.sev}">${f.sev.toUpperCase()}</span></td>
             <td>${escapeHtml(f.title)}</td>
             <td>${f.cve || 'N/A'}</td>
             <td>${f.cvss || 'N/A'}</td>
-            <td>${f.status || 'Open'}</td>
+            <td><span class="badge ${['mitigated', 'accepted', 'false_positive'].includes(f.status) ? 'badge-low' : f.status === 'in_progress' ? 'badge-medium' : 'badge-high'}">${(f.status || 'open').replace('_', ' ').toUpperCase()}</span></td>
             <td>${f.asset || 'N/A'}</td>
           </tr>
         `).join('');
@@ -1400,7 +1712,12 @@
         if (!resp.ok) return;
 
         const data = await resp.json();
-        state.findings = data.findings || [];
+        const statuses = data.statuses || {};
+        state.findings = (data.findings || []).map(f => ({
+          ...f,
+          status: statuses[f.id]?.status || 'open',
+          statusNote: statuses[f.id]?.note || ''
+        }));
         
         // Update stats with actual findings count
         if (state.findings.length > 0) {
@@ -1545,7 +1862,16 @@
     async function exportPDF() {
       try {
         const resp = await fetch('/api/export/pdf', { method: 'POST' });
+        if (!resp.ok) {
+          const err = await resp.json().catch(() => ({ message: 'PDF generation failed' }));
+          showNotification('Error', err.message || 'PDF generation failed', 'error');
+          return;
+        }
         const blob = await resp.blob();
+        if (blob.size < 100) {
+          showNotification('Error', 'PDF generation failed - empty response', 'error');
+          return;
+        }
         downloadBlob(blob, `infosec_${state.target || 'scan'}_${Date.now()}.pdf`);
         showNotification('Success', 'PDF exported', 'success');
       } catch (e) {
@@ -1578,6 +1904,574 @@
 
     function closeModal() {
       document.getElementById('modal-backdrop').classList.remove('open');
+    }
+
+    // ═══════════════════════════════════════════════════════════════════════
+    //  RISK ASSESSMENT MODULE
+    // ═══════════════════════════════════════════════════════════════════════
+    let riskEditingId = null;
+    let assetEditingId = null;
+    let riskAssetsCache = [];
+
+    async function api(path, opts = {}) {
+      opts.headers = Object.assign({'Content-Type': 'application/json'}, opts.headers || {});
+      const r = await fetch(path, opts);
+      if (!r.ok && r.status === 401) { location.href = '/login'; return null; }
+      try { return await r.json(); } catch (e) { return null; }
+    }
+
+    function escHtml(s) {
+      return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
+    function levelPill(level) {
+      const lv = (level || 'info').toLowerCase();
+      return `<span class="risk-pill ${lv}">${escHtml(level)}</span>`;
+    }
+    function treatmentPill(t) {
+      return `<span class="treatment-pill ${escHtml(t || 'mitigate')}">${escHtml(t || 'mitigate')}</span>`;
+    }
+    function critPill(tier) {
+      const t = Math.max(1, Math.min(5, parseInt(tier) || 3));
+      return `<span class="crit-pill tier-${t}" title="Criticality tier ${t}/5">C${t}</span>`;
+    }
+    function dataClassPill(c) {
+      return `<span class="data-class-pill ${escHtml(c || 'internal')}">${escHtml(c || 'internal')}</span>`;
+    }
+
+    // ─── RISK REGISTER ─────────────────────────────────────────────────────
+    async function loadRiskRegister() {
+      const meth = document.getElementById('risk-meth-filter')?.value || 'all';
+      const level = document.getElementById('risk-level-filter')?.value || 'all';
+      const treat = document.getElementById('risk-treatment-filter')?.value || 'all';
+      const search = (document.getElementById('risk-search')?.value || '').toLowerCase();
+      const data = await api('/api/risk/register');
+      if (!data) return;
+      let risks = data.risks || [];
+      if (level !== 'all') risks = risks.filter(r => (r.residual_level || '').toLowerCase() === level.toLowerCase());
+      if (treat !== 'all') risks = risks.filter(r => (r.treatment || '') === treat);
+      if (meth  !== 'all') risks = risks.filter(r => (r.methodology || '') === meth);
+      if (search) risks = risks.filter(r =>
+        (r.title || '').toLowerCase().includes(search) ||
+        (r.asset_name || '').toLowerCase().includes(search) ||
+        (r.owner || '').toLowerCase().includes(search));
+      renderKpiRow(risks);
+      renderRiskTable(risks);
+      document.getElementById('risk-count').textContent = `${risks.length} of ${data.total} risks`;
+    }
+
+    function renderKpiRow(risks) {
+      const k = {Critical:0, High:0, Medium:0, Low:0};
+      let openCount = 0, accepted = 0;
+      for (const r of risks) {
+        if (k[r.residual_level] !== undefined) k[r.residual_level]++;
+        if (r.status === 'open') openCount++;
+        if (r.treatment === 'accept') accepted++;
+      }
+      const total = risks.length || 1;
+      document.getElementById('risk-kpi-row').innerHTML = `
+        <div class="kpi-card critical"><div class="kpi-label">Critical</div><div class="kpi-value">${k.Critical}</div><div class="kpi-sub">${Math.round(k.Critical/total*100)}% of register</div></div>
+        <div class="kpi-card high"><div class="kpi-label">High</div><div class="kpi-value">${k.High}</div><div class="kpi-sub">${Math.round(k.High/total*100)}% of register</div></div>
+        <div class="kpi-card medium"><div class="kpi-label">Medium</div><div class="kpi-value">${k.Medium}</div><div class="kpi-sub">${Math.round(k.Medium/total*100)}% of register</div></div>
+        <div class="kpi-card low"><div class="kpi-label">Low</div><div class="kpi-value">${k.Low}</div><div class="kpi-sub">${Math.round(k.Low/total*100)}% of register</div></div>
+        <div class="kpi-card info"><div class="kpi-label">Open / Accepted</div><div class="kpi-value">${openCount}<span style="font-size:14px;color:var(--t3);font-weight:600;"> / ${accepted}</span></div><div class="kpi-sub">${risks.length} total in view</div></div>
+      `;
+    }
+
+    function renderRiskTable(risks) {
+      if (!risks.length) {
+        document.getElementById('risk-register-table').innerHTML =
+          '<div style="padding:40px;text-align:center;color:var(--t3);">No risks match the current filters. Click "+ New Risk" or "Auto-populate from findings".</div>';
+        return;
+      }
+      const rows = risks.map(r => {
+        const lPill = levelPill(r.residual_level);
+        const inhPill = levelPill(r.inherent_level);
+        const reduced = (r.residual_score || 0) < (r.inherent_score || 0);
+        const delta = reduced
+          ? `<span class="risk-score-delta"><span class="arrow">▼</span> ${(r.inherent_score - r.residual_score)} via controls (${r.control_effectiveness||0}%)</span>`
+          : `<span class="risk-score-delta bad">no reduction</span>`;
+        const fw = (r.framework_refs || []).slice(0, 3).map(f => `<span class="crit-pill">${escHtml(f)}</span>`).join('');
+        return `<tr>
+          <td><span class="risk-id" onclick="openRiskModal(${r.id})">${escHtml(r.risk_id)}</span></td>
+          <td><div style="color:var(--t1);font-weight:600;">${escHtml(r.title)}</div><div style="color:var(--t3);font-size:10px;margin-top:2px;">${escHtml((r.description||'').slice(0,80))}</div></td>
+          <td>${escHtml(r.asset_name || '—')}</td>
+          <td>${escHtml(r.methodology || 'NIST')}</td>
+          <td>${inhPill} <span style="color:var(--t3);">(${r.inherent_score})</span></td>
+          <td>${lPill} <span style="color:var(--t1);font-weight:700;">(${r.residual_score})</span><br>${delta}</td>
+          <td>${treatmentPill(r.treatment)}</td>
+          <td>${escHtml(r.owner || '—')}</td>
+          <td>${escHtml(r.review_date || '—')}</td>
+          <td>${fw || '—'}</td>
+        </tr>`;
+      }).join('');
+      document.getElementById('risk-register-table').innerHTML = `
+        <table class="risk-table">
+          <thead><tr>
+            <th>ID</th><th>Title / Description</th><th>Asset</th><th>Method</th>
+            <th>Inherent</th><th>Residual</th><th>Treatment</th><th>Owner</th>
+            <th>Review</th><th>Frameworks</th>
+          </tr></thead>
+          <tbody>${rows}</tbody>
+        </table>`;
+    }
+
+    async function riskAutoPopulate() {
+      const btn = event?.target;
+      if (btn) btn.disabled = true;
+      const r = await api('/api/risk/auto_populate', {method:'POST'});
+      if (btn) btn.disabled = false;
+      if (r && r.status === 'ok') {
+        showNotification(`Created ${r.created} risks, skipped ${r.skipped} duplicates`);
+        loadRiskRegister();
+      } else if (r) {
+        showNotification(r.message || 'Auto-populate failed');
+      }
+    }
+
+    function riskExport(fmt) {
+      const url = `/api/risk/export?format=${fmt}`;
+      const a = document.createElement('a');
+      a.href = url; a.download = `risk_register.${fmt === 'markdown' ? 'md' : fmt}`;
+      document.body.appendChild(a); a.click(); a.remove();
+    }
+
+    // ─── RISK MODAL (create / edit) ─────────────────────────────────────────
+    function openRiskModal(id) {
+      riskEditingId = id || null;
+      document.getElementById('risk-modal-title').textContent = id ? `Edit Risk #${id}` : 'New Risk';
+      const body = document.getElementById('risk-modal-body');
+      body.innerHTML = '<div style="padding:20px;text-align:center;color:var(--t3);">Loading…</div>';
+      document.getElementById('risk-modal-backdrop').style.display = 'flex';
+      // load assets + methodologies, then render
+      Promise.all([api('/api/risk/assets'), api('/api/risk/methodologies'), id ? api(`/api/risk/register/${id}`) : Promise.resolve(null)])
+        .then(([a, m, existing]) => {
+          riskAssetsCache = (a && a.assets) || [];
+          const assetOpts = riskAssetsCache.map(x => `<option value="${x.id}" data-name="${escHtml(x.name)}">${escHtml(x.name)} (C${x.criticality})</option>`).join('');
+          const meths = (m && m.methodologies) || [];
+          const r = existing && existing.risk ? existing.risk : {
+            title:'', description:'', asset_id:'', asset_name:'', threat:'', vulnerability:'',
+            methodology:'NIST', likelihood:3, impact:3, control_effectiveness:0,
+            treatment:'mitigate', treatment_plan:'', treatment_cost:0,
+            owner:'', review_date:'', status:'open', framework_refs:[]
+          };
+          const t = (existing && existing.risk && existing.risk.treatments) || [];
+          const ac = (existing && existing.risk && existing.risk.acceptances) || [];
+          body.innerHTML = `
+            <div class="form-grid">
+              <div class="form-field full"><label>Title</label><input id="r-title" value="${escHtml(r.title)}" placeholder="Short risk statement"></div>
+              <div class="form-field full"><label>Description</label><textarea id="r-description" placeholder="Context, affected systems, business impact">${escHtml(r.description)}</textarea></div>
+              <div class="form-field"><label>Asset</label><select id="r-asset"><option value="">— Select —</option>${assetOpts}</select></div>
+              <div class="form-field"><label>Methodology</label><select id="r-method">${meths.map(x => `<option value="${x.id}" ${r.methodology===x.id?'selected':''}>${escHtml(x.name)} (${x.type})</option>`).join('')}</select></div>
+              <div class="form-field"><label>Threat</label><input id="r-threat" value="${escHtml(r.threat)}" placeholder="e.g. SQL injection"></div>
+              <div class="form-field"><label>Vulnerability</label><input id="r-vuln" value="${escHtml(r.vulnerability)}" placeholder="e.g. Unparameterised login form"></div>
+              <div class="form-field"><label>Likelihood (1-5)</label><input id="r-likelihood" type="number" min="1" max="5" value="${r.likelihood}"></div>
+              <div class="form-field"><label>Impact (1-5)</label><input id="r-impact" type="number" min="1" max="5" value="${r.impact}"></div>
+              <div class="form-field full"><label>Control Effectiveness (% reduction after controls)</label><input id="r-eff" type="number" min="0" max="100" value="${r.control_effectiveness||0}"></div>
+              <div class="form-field"><label>Treatment</label><select id="r-treatment"><option value="mitigate" ${r.treatment==='mitigate'?'selected':''}>Mitigate</option><option value="accept" ${r.treatment==='accept'?'selected':''}>Accept</option><option value="transfer" ${r.treatment==='transfer'?'selected':''}>Transfer</option><option value="avoid" ${r.treatment==='avoid'?'selected':''}>Avoid</option></select></div>
+              <div class="form-field"><label>Status</label><select id="r-status"><option value="open" ${r.status==='open'?'selected':''}>Open</option><option value="in_progress" ${r.status==='in_progress'?'selected':''}>In Progress</option><option value="mitigated" ${r.status==='mitigated'?'selected':''}>Mitigated</option><option value="accepted" ${r.status==='accepted'?'selected':''}>Accepted</option><option value="closed" ${r.status==='closed'?'selected':''}>Closed</option></select></div>
+              <div class="form-field full"><label>Treatment Plan</label><textarea id="r-plan" placeholder="What will be done, by when, expected residual">${escHtml(r.treatment_plan)}</textarea></div>
+              <div class="form-field"><label>Owner</label><input id="r-owner" value="${escHtml(r.owner)}"></div>
+              <div class="form-field"><label>Next Review Date</label><input id="r-review" type="date" value="${escHtml(r.review_date)}"></div>
+              <div class="form-field"><label>Treatment Cost (USD)</label><input id="r-cost" type="number" min="0" step="0.01" value="${r.treatment_cost||0}"></div>
+              <div class="form-field"><label>Framework Refs (comma separated)</label><input id="r-frameworks" value="${escHtml((r.framework_refs||[]).join(', '))}" placeholder="NIST SI-2, ISO A.12.6.1, PCI 6.3.3"></div>
+            </div>
+            <div class="score-preview" id="r-score-preview" style="margin-top:14px;"></div>
+            ${id ? `
+              <div style="margin-top:18px;border-top:1px solid var(--border);padding-top:14px;">
+                <div style="font-size:12px;font-weight:700;color:var(--t1);margin-bottom:8px;">Treatment Tasks</div>
+                <div id="r-treatments">${t.length ? t.map(x => `<div style="padding:6px;background:var(--bg-input);border-radius:4px;margin-bottom:4px;font-size:11px;"><b>${escHtml(x.task)}</b> — ${escHtml(x.assignee||'unassigned')} (due ${escHtml(x.due_date||'—')}) <span style="float:right;color:var(--t3);">${escHtml(x.status)}</span></div>`).join('') : '<div style="color:var(--t3);font-size:11px;">No tasks yet</div>'}</div>
+                <div style="display:flex;gap:6px;margin-top:8px;"><input id="r-task-text" class="form-field" style="flex:1;background:var(--bg-input);border:1px solid var(--border);color:var(--t1);padding:6px 8px;border-radius:4px;font-size:11px;" placeholder="New task"><input id="r-task-due" type="date" style="background:var(--bg-input);border:1px solid var(--border);color:var(--t1);padding:6px 8px;border-radius:4px;font-size:11px;"><input id="r-task-assignee" style="background:var(--bg-input);border:1px solid var(--border);color:var(--t1);padding:6px 8px;border-radius:4px;font-size:11px;" placeholder="Assignee"><button class="btn-secondary" onclick="addTreatmentTask(${id})">Add Task</button></div>
+                <div style="font-size:12px;font-weight:700;color:var(--t1);margin:14px 0 8px;">Risk Acceptance</div>
+                <div id="r-acceptances">${ac.length ? ac.map(x => `<div style="padding:6px;background:var(--bg-input);border-radius:4px;margin-bottom:4px;font-size:11px;"><b>${escHtml(x.approved_by)}</b> (${escHtml(x.approver_role||'')}) — expires ${escHtml(x.expiry_date||'n/a')}<div style="color:var(--t3);">${escHtml(x.justification||'')}</div></div>`).join('') : '<div style="color:var(--t3);font-size:11px;">No formal acceptance recorded</div>'}</div>
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:8px;"><input id="r-acc-by" placeholder="Approved by" style="background:var(--bg-input);border:1px solid var(--border);color:var(--t1);padding:6px 8px;border-radius:4px;font-size:11px;"><input id="r-acc-role" placeholder="Role" style="background:var(--bg-input);border:1px solid var(--border);color:var(--t1);padding:6px 8px;border-radius:4px;font-size:11px;"><input id="r-acc-expiry" type="date" style="background:var(--bg-input);border:1px solid var(--border);color:var(--t1);padding:6px 8px;border-radius:4px;font-size:11px;"><input id="r-acc-controls" placeholder="Compensating controls" style="background:var(--bg-input);border:1px solid var(--border);color:var(--t1);padding:6px 8px;border-radius:4px;font-size:11px;"><textarea id="r-acc-just" placeholder="Justification" style="grid-column:1/-1;background:var(--bg-input);border:1px solid var(--border);color:var(--t1);padding:6px 8px;border-radius:4px;font-size:11px;min-height:40px;"></textarea><button class="btn-secondary" style="grid-column:1/-1;" onclick="acceptRisk(${id})">Record Acceptance</button></div>
+                <div style="margin-top:14px;text-align:right;"><button class="btn-secondary" style="color:var(--red);" onclick="deleteRisk(${id})">Delete Risk</button></div>
+              </div>` : ''}
+          `;
+          // pre-select asset
+          if (r.asset_id) {
+            const sel = document.getElementById('r-asset');
+            if (sel) sel.value = r.asset_id;
+          }
+          ['r-likelihood','r-impact','r-eff'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) el.addEventListener('input', updateRiskScorePreview);
+          });
+          updateRiskScorePreview();
+        });
+    }
+
+    function updateRiskScorePreview() {
+      const l = parseInt(document.getElementById('r-likelihood')?.value) || 3;
+      const i = parseInt(document.getElementById('r-impact')?.value) || 3;
+      const eff = parseInt(document.getElementById('r-eff')?.value) || 0;
+      const inh = l * i;
+      const lR = Math.max(1, Math.round(l - (l-1) * (eff*0.7/100)));
+      const iR = Math.max(1, Math.round(i - (i-1) * (eff*0.3/100)));
+      const res = lR * iR;
+      const inhLvl = scoreLevel(inh), resLvl = scoreLevel(res);
+      const out = document.getElementById('r-score-preview');
+      if (out) out.innerHTML = `
+        <div class="row"><span class="lbl">Inherent Risk</span><span class="val">${levelPill(inhLvl)} ${inh}</span></div>
+        <div class="row"><span class="lbl">After Controls (${eff}%)</span><span class="val">${levelPill(resLvl)} ${res} <span style="color:var(--t3);font-weight:400;">(L${lR}×I${iR})</span></span></div>
+        <div class="row"><span class="lbl">Risk Reduction</span><span class="val" style="color:${res < inh ? 'var(--green)' : 'var(--t3)'};">${res < inh ? '▼ ' + (inh - res) + ' points' : 'no reduction'}</span></div>
+      `;
+    }
+    function scoreLevel(s) {
+      if (s >= 16) return 'Critical';
+      if (s >= 10) return 'High';
+      if (s >= 4)  return 'Medium';
+      if (s >= 1)  return 'Low';
+      return 'Info';
+    }
+
+    function closeRiskModal() {
+      document.getElementById('risk-modal-backdrop').style.display = 'none';
+      riskEditingId = null;
+    }
+
+    async function saveRisk() {
+      const sel = document.getElementById('r-asset');
+      const asset = sel ? sel.options[sel.selectedIndex] : null;
+      const payload = {
+        title: document.getElementById('r-title').value,
+        description: document.getElementById('r-description').value,
+        asset_id: asset && asset.value ? parseInt(asset.value) : null,
+        asset_name: asset && asset.dataset.name ? asset.dataset.name : '',
+        threat: document.getElementById('r-threat').value,
+        vulnerability: document.getElementById('r-vuln').value,
+        methodology: document.getElementById('r-method').value,
+        likelihood: parseInt(document.getElementById('r-likelihood').value),
+        impact: parseInt(document.getElementById('r-impact').value),
+        control_effectiveness: parseInt(document.getElementById('r-eff').value || 0),
+        treatment: document.getElementById('r-treatment').value,
+        treatment_plan: document.getElementById('r-plan').value,
+        treatment_cost: parseFloat(document.getElementById('r-cost').value || 0),
+        owner: document.getElementById('r-owner').value,
+        review_date: document.getElementById('r-review').value,
+        status: document.getElementById('r-status').value,
+        framework_refs: document.getElementById('r-frameworks').value.split(',').map(s => s.trim()).filter(Boolean),
+      };
+      const url = riskEditingId ? `/api/risk/register/${riskEditingId}` : '/api/risk/register';
+      const method = riskEditingId ? 'PUT' : 'POST';
+      const r = await api(url, {method, body: JSON.stringify(payload)});
+      if (r && r.status === 'ok') {
+        showNotification(riskEditingId ? 'Risk updated' : 'Risk created');
+        closeRiskModal();
+        loadRiskRegister();
+        loadHeatmap();
+      } else if (r) {
+        showNotification(r.message || 'Save failed');
+      }
+    }
+
+    async function addTreatmentTask(riskPk) {
+      const task = document.getElementById('r-task-text').value;
+      const due = document.getElementById('r-task-due').value;
+      const assignee = document.getElementById('r-task-assignee').value;
+      if (!task) return;
+      await api(`/api/risk/register/${riskPk}/treatment`, {method:'POST', body: JSON.stringify({task, due_date: due, assignee})});
+      openRiskModal(riskPk);
+    }
+
+    async function acceptRisk(riskPk) {
+      const body = {
+        approved_by: document.getElementById('r-acc-by').value,
+        approver_role: document.getElementById('r-acc-role').value,
+        expiry_date: document.getElementById('r-acc-expiry').value,
+        compensating_controls: document.getElementById('r-acc-controls').value,
+        justification: document.getElementById('r-acc-just').value,
+      };
+      if (!body.approved_by) { showNotification('Approver name required'); return; }
+      const r = await api(`/api/risk/register/${riskPk}/accept`, {method:'POST', body: JSON.stringify(body)});
+      if (r && r.status === 'ok') {
+        showNotification('Risk acceptance recorded');
+        openRiskModal(riskPk);
+        loadRiskRegister();
+      }
+    }
+
+    async function deleteRisk(id) {
+      if (!confirm('Delete this risk permanently?')) return;
+      const r = await api(`/api/risk/register/${id}`, {method:'DELETE'});
+      if (r && r.status === 'ok') {
+        showNotification('Risk deleted');
+        closeRiskModal();
+        loadRiskRegister();
+        loadHeatmap();
+      }
+    }
+
+    // ─── HEATMAP ────────────────────────────────────────────────────────────
+    async function loadHeatmap() {
+      const data = await api('/api/risk/heatmap');
+      if (!data) return;
+      const cells = data.cells || [];
+      const cellSize = 60;
+      const padTop = 40, padLeft = 90, padRight = 20, padBottom = 50;
+      const w = padLeft + cellSize * 5 + padRight;
+      const h = padTop  + cellSize * 5 + padBottom;
+      const colorMap = {Info:'#3a3a4a', Low:'#16a34a', Medium:'#ca8a04', High:'#ea580c', Critical:'#dc2626'};
+      // SVG: y axis shows likelihood (5 top → 1 bottom)
+      let svg = `<svg class="heatmap-svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">`;
+      for (const c of cells) {
+        // y inversion: likelihood 5 at top
+        const y = padTop + (5 - c.likelihood) * cellSize;
+        const x = padLeft + (c.impact - 1) * cellSize;
+        const fill = c.count ? colorMap[c.level] : 'var(--bg-input)';
+        svg += `<rect class="heatmap-cell ${c.count ? '' : 'empty'}" x="${x}" y="${y}" width="${cellSize}" height="${cellSize}" fill="${fill}" data-l="${c.likelihood}" data-i="${c.impact}" data-count="${c.count}" data-level="${c.level}" onclick="alert('L${c.likelihood} × I${c.impact} = ${c.score} (${c.level})\\n${c.count} risk(s)')"></rect>`;
+        if (c.count) svg += `<text class="heatmap-count" x="${x+cellSize/2}" y="${y+cellSize/2}">${c.count}</text>`;
+      }
+      // y axis (likelihood)
+      const yLabels = ['Very Low','Low','Moderate','High','Very High'];
+      for (let l = 1; l <= 5; l++) {
+        const y = padTop + (5 - l) * cellSize + cellSize/2;
+        svg += `<text class="heatmap-axis" x="${padLeft-10}" y="${y}" text-anchor="end">${l} (${yLabels[l-1]})</text>`;
+      }
+      // x axis (impact)
+      const xLabels = ['Negligible','Minor','Moderate','Major','Severe'];
+      for (let i = 1; i <= 5; i++) {
+        const x = padLeft + (i-1) * cellSize + cellSize/2;
+        svg += `<text class="heatmap-axis" x="${x}" y="${padTop-12}" text-anchor="middle">${xLabels[i-1]}</text>`;
+        svg += `<text class="heatmap-axis" x="${x}" y="${h-12}" text-anchor="middle">${i}</text>`;
+      }
+      // axis titles
+      svg += `<text class="heatmap-axis" x="${padLeft + 2.5*cellSize}" y="${h-32}" text-anchor="middle" style="font-size:12px;font-weight:700;">Impact →</text>`;
+      svg += `<text class="heatmap-axis" x="${20}" y="${padTop + 2.5*cellSize}" text-anchor="middle" transform="rotate(-90 20 ${padTop + 2.5*cellSize})" style="font-size:12px;font-weight:700;">Likelihood →</text>`;
+      svg += `</svg>`;
+      document.getElementById('risk-heatmap-svg').innerHTML = svg;
+
+      // Top risks list
+      const reg = await api('/api/risk/register');
+      const top = (reg && reg.risks) ? reg.risks.slice(0, 10) : [];
+      document.getElementById('risk-heatmap-top').innerHTML = top.length ? top.map(r => `
+        <div style="padding:8px 4px;border-bottom:1px solid var(--border);cursor:pointer;" onclick="openRiskModal(${r.id})">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <span class="risk-id">${escHtml(r.risk_id)}</span>${levelPill(r.residual_level)}
+          </div>
+          <div style="color:var(--t1);font-size:12px;font-weight:600;margin-top:2px;">${escHtml(r.title)}</div>
+          <div style="color:var(--t3);font-size:10px;margin-top:2px;">${escHtml(r.asset_name || '—')} · ${treatmentPill(r.treatment)} · score ${r.residual_score}</div>
+        </div>`).join('') : '<div style="padding:20px;text-align:center;color:var(--t3);">No risks yet</div>';
+    }
+
+    // ─── ASSETS ─────────────────────────────────────────────────────────────
+    async function loadAssets() {
+      const data = await api('/api/risk/assets');
+      const list = (data && data.assets) || [];
+      if (!list.length) {
+        document.getElementById('risk-asset-table').innerHTML =
+          '<div style="padding:40px;text-align:center;color:var(--t3);">No assets yet. Click "+ New Asset" to add one.</div>';
+        return;
+      }
+      const rows = list.map(a => `
+        <tr>
+          <td><span class="risk-id" onclick="openAssetModal(${a.id})">${escHtml(a.name)}</span></td>
+          <td>${escHtml(a.asset_type)}</td>
+          <td>${critPill(a.criticality)}</td>
+          <td>${dataClassPill(a.data_class)}</td>
+          <td>${escHtml(a.business_owner || '—')}</td>
+          <td>${escHtml(a.environment || '—')}</td>
+          <td style="color:var(--t3);font-size:11px;">${escHtml((a.notes||'').slice(0,80))}</td>
+        </tr>`).join('');
+      document.getElementById('risk-asset-table').innerHTML = `
+        <table class="risk-table">
+          <thead><tr><th>Name</th><th>Type</th><th>Criticality</th><th>Data Class</th><th>Owner</th><th>Env</th><th>Notes</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>`;
+    }
+
+    function openAssetModal(id) {
+      assetEditingId = id || null;
+      document.getElementById('asset-modal-title').textContent = id ? `Edit Asset #${id}` : 'New Asset';
+      const body = document.getElementById('asset-modal-body');
+      if (id) {
+        api('/api/risk/assets').then(d => {
+          const a = (d.assets || []).find(x => x.id === id);
+          renderAssetForm(a || {});
+        });
+      } else {
+        renderAssetForm({});
+      }
+      document.getElementById('asset-modal-backdrop').style.display = 'flex';
+    }
+    function renderAssetForm(a) {
+      document.getElementById('asset-modal-body').innerHTML = `
+        <div class="form-grid">
+          <div class="form-field full"><label>Name (unique)</label><input id="a-name" value="${escHtml(a.name||'')}" placeholder="e.g. api.example.com"></div>
+          <div class="form-field"><label>Type</label><select id="a-type"><option ${a.asset_type==='application'?'selected':''}>application</option><option ${a.asset_type==='api'?'selected':''}>api</option><option ${a.asset_type==='database'?'selected':''}>database</option><option ${a.asset_type==='server'?'selected':''}>server</option><option ${a.asset_type==='network'?'selected':''}>network</option><option ${a.asset_type==='workstation'?'selected':''}>workstation</option><option ${a.asset_type==='cloud'?'selected':''}>cloud</option><option ${a.asset_type==='data'?'selected':''}>data</option></select></div>
+          <div class="form-field"><label>Criticality (1-5)</label><input id="a-crit" type="number" min="1" max="5" value="${a.criticality||3}"></div>
+          <div class="form-field"><label>Data Classification</label><select id="a-class"><option value="public" ${a.data_class==='public'?'selected':''}>public</option><option value="internal" ${a.data_class==='internal'?'selected':''}>internal</option><option value="confidential" ${a.data_class==='confidential'?'selected':''}>confidential</option><option value="restricted" ${a.data_class==='restricted'?'selected':''}>restricted</option><option value="pii" ${a.data_class==='pii'?'selected':''}>pii</option></select></div>
+          <div class="form-field"><label>Environment</label><select id="a-env"><option value="production" ${a.environment==='production'?'selected':''}>production</option><option value="staging" ${a.environment==='staging'?'selected':''}>staging</option><option value="development" ${a.environment==='development'?'selected':''}>development</option><option value="dr" ${a.environment==='dr'?'selected':''}>dr</option></select></div>
+          <div class="form-field full"><label>Business Owner</label><input id="a-owner" value="${escHtml(a.business_owner||'')}" placeholder="e.g. CTO, Payments Team"></div>
+          <div class="form-field full"><label>Notes</label><textarea id="a-notes">${escHtml(a.notes||'')}</textarea></div>
+        </div>
+      `;
+    }
+    function closeAssetModal() {
+      document.getElementById('asset-modal-backdrop').style.display = 'none';
+      assetEditingId = null;
+    }
+    async function saveAsset() {
+      const payload = {
+        name: document.getElementById('a-name').value.trim(),
+        asset_type: document.getElementById('a-type').value,
+        criticality: parseInt(document.getElementById('a-crit').value || 3),
+        data_class: document.getElementById('a-class').value,
+        environment: document.getElementById('a-env').value,
+        business_owner: document.getElementById('a-owner').value,
+        notes: document.getElementById('a-notes').value,
+      };
+      if (!payload.name) { showNotification('Asset name required'); return; }
+      let r;
+      if (assetEditingId) {
+        r = await api(`/api/risk/assets/${assetEditingId}`, {method:'PUT', body: JSON.stringify(payload)});
+      } else {
+        r = await api('/api/risk/assets', {method:'POST', body: JSON.stringify(payload)});
+      }
+      if (r && r.status === 'ok') {
+        showNotification(assetEditingId ? 'Asset updated' : 'Asset created');
+        closeAssetModal();
+        loadAssets();
+      } else if (r) {
+        showNotification(r.message || 'Save failed');
+      }
+    }
+
+    // ─── KRIs ───────────────────────────────────────────────────────────────
+    async function loadKris() {
+      const data = await api('/api/risk/kris');
+      const list = (data && data.kris) || [];
+      document.getElementById('risk-kri-grid').innerHTML = list.length ? list.map(k => `
+        <div class="kri-card ${k.status}">
+          <div class="kri-name">${escHtml(k.kri_id)} — ${escHtml(k.name)}</div>
+          <div class="kri-desc">${escHtml(k.description)}</div>
+          <div class="kri-value">${k.current_value}</div>
+          <div class="kri-thresholds">
+            <span style="color:var(--green);">● ≤${k.threshold_green}</span>
+            <span style="color:var(--yellow);">● ≤${k.threshold_amber}</span>
+            <span style="color:var(--red);">● &gt;${k.threshold_amber}</span>
+          </div>
+          <div style="font-size:10px;color:var(--t3);margin-top:6px;font-style:italic;">Formula: ${escHtml(k.formula)}</div>
+        </div>`).join('') : '<div style="color:var(--t3);">No KRIs defined</div>';
+    }
+
+    // ─── CONTROLS ───────────────────────────────────────────────────────────
+    async function loadControls() {
+      const data = await api('/api/risk/controls');
+      const list = (data && data.controls) || [];
+      const rows = list.map(c => `
+        <tr>
+          <td><span style="font-family:var(--mono);color:var(--blue);">${escHtml(c.control_id)}</span></td>
+          <td><div style="color:var(--t1);font-weight:600;">${escHtml(c.name)}</div><div style="color:var(--t3);font-size:10px;margin-top:2px;">${escHtml(c.description||'')}</div></td>
+          <td>${escHtml(c.framework||'')}</td>
+          <td>${escHtml(c.control_type||'')}</td>
+          <td><span class="risk-pill ${c.implementation_status==='implemented'?'low':c.implementation_status==='partial'?'medium':'high'}">${escHtml(c.implementation_status||'not_implemented')}</span></td>
+        </tr>`).join('');
+      document.getElementById('risk-controls-table').innerHTML = `
+        <table class="risk-table">
+          <thead><tr><th>Control ID</th><th>Name / Description</th><th>Framework</th><th>Type</th><th>Status</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>`;
+    }
+
+    // ─── HOOK INTO TAB SWITCH ───────────────────────────────────────────────
+    const _origSelectTab = window.selectTab;
+    window.selectTab = function(tab) {
+      if (_origSelectTab) _origSelectTab(tab);
+      if (tab === 'risk-register') loadRiskRegister();
+      if (tab === 'risk-heatmap')  loadHeatmap();
+      if (tab === 'risk-assets')   loadAssets();
+      if (tab === 'risk-kri')      loadKris();
+      if (tab === 'risk-controls') loadControls();
+    };
+
+    // ─── FINDING DETAIL MODAL ──────────────────────────────────────────
+    function showFindingDetail(id) {
+      const f = state.findings.find(x => x.id === id);
+      if (!f) return;
+      const sevColors = {critical:'#e31a24', high:'#ea580c', medium:'#ca8a04', low:'#16a34a', info:'#2563eb'};
+      const sc = sevColors[f.sev] || '#71717a';
+      const statusBadge = ['mitigated','accepted','false_positive'].includes(f.status) ? 'badge-low' :
+                          f.status === 'in_progress' ? 'badge-medium' : 'badge-high';
+      document.getElementById('modal-title').innerHTML = `
+        <span style="display:inline-block;padding:2px 8px;border-radius:4px;background:${sc};color:#fff;font-size:11px;font-weight:700;margin-right:8px">${(f.sev||'info').toUpperCase()}</span>
+        ${escapeHtml(f.title || '')}
+      `;
+      let meta = '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0">';
+      const fields = [
+        ['CVE', f.cve], ['CVSS', f.cvss], ['Asset', f.asset], ['Exploit', f.exploit],
+        ['OWASP', f.owasp], ['MITRE', f.mitre], ['Status', (f.status||'open').replace('_',' ')],
+        ['CWE', f.cwe]
+      ];
+      for (const [label, val] of fields) {
+        meta += `<div style="padding:6px 10px;background:var(--bg-input);border-radius:4px"><div style="font-size:10px;color:var(--t4);text-transform:uppercase">${label}</div><div style="font-size:13px;font-weight:600;color:var(--t1)">${escapeHtml(val||'N/A')}</div></div>`;
+      }
+      meta += '</div>';
+      let detail = '';
+      if (f.details || f.sub) {
+        detail += `<div style="margin:12px 0"><div style="font-size:12px;font-weight:700;color:var(--t2);margin-bottom:6px">DESCRIPTION</div><div style="font-size:13px;color:var(--t3);line-height:1.6">${escapeHtml(f.details || f.sub || '')}</div></div>`;
+      }
+      if (f.poc_link) {
+        detail += `<div style="margin:12px 0"><div style="font-size:12px;font-weight:700;color:var(--t2);margin-bottom:6px">PROOF OF CONCEPT</div><div style="font-size:13px;color:var(--t3);line-height:1.6;white-space:pre-wrap">${escapeHtml(f.poc_link)}</div></div>`;
+      }
+      document.getElementById('modal-body').innerHTML = meta + detail;
+      document.getElementById('modal-backdrop').classList.add('open');
+    }
+
+    // ─── TECH DETAIL MODAL ─────────────────────────────────────────────
+    function showTechDetail(name) {
+      const details = state.details || {};
+      const tech = (details.tech || {});
+      const t = (tech.technologies || []).find(x => x.name === name);
+      if (!t) return;
+      const vulns = (tech.vulnerabilities || []).filter(v => v.technology === name);
+      const nvdCves = (tech.nvd_cves || []).filter(c => c.technology === name);
+      const outdated = (tech.outdated || []).find(o => o.name === name);
+      const confColor = t.confidence === 'high' ? '#16a34a' : '#ca8a04';
+      document.getElementById('modal-title').innerHTML = `
+        <span style="display:inline-block;padding:2px 8px;border-radius:4px;background:var(--blue);color:#fff;font-size:11px;font-weight:700;margin-right:8px">${escapeHtml(t.category||'Technology')}</span>
+        ${escapeHtml(name)}
+      `;
+      let body = '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0">';
+      body += `<div style="padding:6px 10px;background:var(--bg-input);border-radius:4px"><div style="font-size:10px;color:var(--t4)">VERSION</div><div style="font-size:13px;font-weight:600;color:var(--t1)">${escapeHtml(t.version||'Unknown')}</div></div>`;
+      body += `<div style="padding:6px 10px;background:var(--bg-input);border-radius:4px"><div style="font-size:10px;color:var(--t4)">CONFIDENCE</div><div style="font-size:13px;font-weight:600;color:${confColor}">${escapeHtml((t.confidence||'medium').toUpperCase())}</div></div>`;
+      body += `<div style="padding:6px 10px;background:var(--bg-input);border-radius:4px"><div style="font-size:10px;color:var(--t4)">CATEGORY</div><div style="font-size:13px;font-weight:600;color:var(--t1)">${escapeHtml(t.category||'N/A')}</div></div>`;
+      body += `<div style="padding:6px 10px;background:var(--bg-input);border-radius:4px"><div style="font-size:10px;color:var(--t4)">SOURCE</div><div style="font-size:13px;font-weight:600;color:var(--t1)">${escapeHtml((t.source||'N/A').substring(0,40))}</div></div>`;
+      body += '</div>';
+
+      // Combine vulns from VULNERABLE_VERSIONS and NVD lookup, dedup by CVE
+      const allCves = [];
+      const seenCves = new Set();
+      for (const v of vulns) {
+        if (!seenCves.has(v.cve)) {
+          seenCves.add(v.cve);
+          allCves.push({cve: v.cve, cvss: v.severity === 'critical' ? '9.8' : '7.5', description: v.description, source: 'Built-in DB'});
+        }
+      }
+      for (const c of nvdCves) {
+        if (!seenCves.has(c.cve)) {
+          seenCves.add(c.cve);
+          allCves.push({cve: c.cve, cvss: c.cvss, description: c.description, source: 'NVD'});
+        }
+      }
+
+      if (allCves.length > 0) {
+        body += '<div style="margin:16px 0"><div style="font-size:12px;font-weight:700;color:var(--red);margin-bottom:8px">KNOWN VULNERABILITIES (' + allCves.length + ')</div>';
+        body += '<table class="findings-table" style="width:100%"><thead><tr><th>CVE</th><th>CVSS</th><th>Description</th><th>Source</th></tr></thead><tbody>';
+        for (const c of allCves) {
+          const vc = parseFloat(c.cvss) >= 7 ? 'badge-critical' : 'badge-medium';
+          body += `<tr><td style="font-family:var(--mono);font-size:12px;color:var(--red)">${escapeHtml(c.cve||'N/A')}</td><td><span class="badge ${vc}">${escapeHtml(c.cvss)}</span></td><td style="font-size:11px">${escapeHtml(c.description||'')}</td><td style="font-size:11px;color:var(--t3)">${escapeHtml(c.source||'')}</td></tr>`;
+        }
+        body += '</tbody></table></div>';
+      } else {
+        body += '<div style="margin:12px 0;padding:10px;background:rgba(22,163,74,0.08);border-radius:6px;font-size:12px;color:var(--green)">No known vulnerabilities detected for this version.</div>';
+      }
+      if (outdated) {
+        body += `<div style="margin:12px 0;padding:10px;background:rgba(234,88,12,0.1);border-radius:6px;border-left:3px solid var(--orange)"><div style="font-size:12px;font-weight:700;color:var(--orange)">OUTDATED VERSION</div><div style="font-size:13px;color:var(--t3);margin-top:4px">${escapeHtml(outdated.recommendation||'Update to the latest version')}</div></div>`;
+      }
+      body += `<div style="margin:12px 0"><a href="https://nvd.nist.gov/vuln/search/results?query=${encodeURIComponent(name + ' ' + (t.version||''))}" target="_blank" style="color:var(--blue);font-size:12px">Search NVD for ${escapeHtml(name)} vulnerabilities</a></div>`;
+      document.getElementById('modal-body').innerHTML = body;
+      document.getElementById('modal-backdrop').classList.add('open');
     }
 
     function escapeHtml(text) {
@@ -1900,29 +2794,205 @@
         const resp = await fetch('/api/details');
         if (!resp.ok) return;
         const details = await resp.json();
+        state.details = details;
         const tech = details.tech || {};
         const container = document.getElementById('tech-content');
         if (!tech.technologies || !tech.technologies.length) {
           container.innerHTML = '<p style="color: var(--t3); text-align: center;">No technology stack details detected</p>';
           return;
         }
-        
+        const vulnTechs = new Set((tech.vulnerabilities || []).map(v => v.technology));
+        const outdatedTechs = new Set((tech.outdated || []).map(o => o.name));
+
         container.innerHTML = `
           <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px;">
-            ${tech.technologies.map(t => `
-              <div style="padding: 16px; background: rgba(255,255,255,0.02); border-radius: 6px; border: 1px solid rgba(255,255,255,0.05);">
-                <div style="font-size: 11px; text-transform: uppercase; color: var(--t4); font-weight: 700; margin-bottom: 4px;">${escapeHtml(t.category)}</div>
+            ${tech.technologies.map(t => {
+              const hasVuln = vulnTechs.has(t.name);
+              const isOutdated = outdatedTechs.has(t.name);
+              const borderColor = hasVuln ? 'var(--red)' : isOutdated ? 'var(--orange)' : 'rgba(255,255,255,0.05)';
+              const badge = hasVuln ? '<span class="badge badge-critical" style="font-size:10px">CVE</span>' :
+                            isOutdated ? '<span class="badge badge-medium" style="font-size:10px">OUTDATED</span>' : '';
+              return `
+              <div onclick="showTechDetail('${escapeHtml(t.name)}')" style="padding: 16px; background: rgba(255,255,255,0.02); border-radius: 6px; border: 1px solid ${borderColor}; cursor: pointer; transition: all 0.15s;">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+                  <span style="font-size: 11px; text-transform: uppercase; color: var(--t4); font-weight: 700;">${escapeHtml(t.category)}</span>
+                  ${badge}
+                </div>
                 <div style="font-size: 14px; font-weight: 700; color: var(--t1); margin-bottom: 8px;">${escapeHtml(t.name)}</div>
                 <div style="display: flex; justify-content: space-between; align-items: center;">
                   <span style="font-size: 12px; color: var(--t3);">Version</span>
                   <span class="badge badge-info">${escapeHtml(t.version)}</span>
                 </div>
-              </div>
-            `).join('')}
+              </div>`;
+            }).join('')}
           </div>
         `;
       } catch (e) {
         console.error('Tech render error:', e);
+      }
+    }
+
+    // ─── RENDER CRAWL PANE ──────────────────────────────────────────
+    async function renderCrawl() {
+      try {
+        const resp = await fetch('/api/details');
+        if (!resp.ok) return;
+        const details = await resp.json();
+        const crawl = details.crawl || {};
+        const container = document.getElementById('crawl-content');
+
+        if (!crawl.urls || !crawl.urls.length) {
+          container.innerHTML = '<p style="color: var(--t3); text-align: center;">No crawl data available</p>';
+          return;
+        }
+
+        const summary = crawl.summary || {};
+        container.innerHTML = `
+          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 24px;">
+            ${[
+              ['URLs Crawled', summary.total_urls, 'var(--blue)'],
+              ['Forms', summary.forms_found, 'var(--orange)'],
+              ['Sensitive Files', summary.sensitive_files, 'var(--yellow)'],
+              ['API Endpoints', summary.api_endpoints, 'var(--green)'],
+              ['GraphQL', summary.graphql_endpoints, 'var(--purple)'],
+              ['WebSocket', summary.websocket_endpoints, 'var(--cyan)'],
+              ['Sitemap URLs', summary.sitemap_urls, 'var(--blue)'],
+              ['Admin Panels', summary.admin_panels, 'var(--red)'],
+            ].map(([label, count, color]) => `
+              <div style="padding: 12px; background: rgba(255,255,255,0.02); border-radius: 6px; border: 1px solid rgba(255,255,255,0.05); text-align: center;">
+                <div style="font-size: 22px; font-weight: 800; color: ${color};">${count || 0}</div>
+                <div style="font-size: 10px; color: var(--t4); text-transform: uppercase;">${label}</div>
+              </div>
+            `).join('')}
+          </div>
+
+          ${crawl.sensitive_files && crawl.sensitive_files.length ? `
+            <div style="margin-bottom: 24px;">
+              <div style="font-size: 12px; font-weight: 700; color: var(--red); margin-bottom: 12px;">SENSITIVE FILES DETECTED</div>
+              <table class="findings-table">
+                <thead>
+                  <tr>
+                    <th>Path</th>
+                    <th>Status</th>
+                    <th>Size</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${crawl.sensitive_files.map(sf => `
+                    <tr>
+                      <td style="font-family: var(--mono); font-size: 12px; color: ${sf.status === 200 ? 'var(--red)' : 'var(--t3)'};">${escapeHtml(sf.path)}</td>
+                      <td><span class="badge ${sf.status === 200 ? 'badge-critical' : sf.status === 403 ? 'badge-medium' : 'badge-low'}">${sf.status}</span></td>
+                      <td style="font-family: var(--mono); font-size: 12px;">${sf.size} bytes</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          ` : ''}
+
+          ${crawl.forms && crawl.forms.length ? `
+            <div style="margin-bottom: 24px;">
+              <div style="font-size: 12px; font-weight: 700; color: var(--orange); margin-bottom: 12px;">FORMS DISCOVERED</div>
+              <table class="findings-table">
+                <thead>
+                  <tr>
+                    <th>Action</th>
+                    <th>Method</th>
+                    <th>Inputs</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${crawl.forms.map(f => `
+                    <tr>
+                      <td style="font-family: var(--mono); font-size: 12px;">${escapeHtml(f.action)}</td>
+                      <td><span class="badge badge-info">${f.method}</span></td>
+                      <td style="font-size: 12px;">${(f.inputs || []).join(', ')}</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          ` : ''}
+
+          ${crawl.emails && crawl.emails.length ? `
+            <div style="margin-bottom: 24px;">
+              <div style="font-size: 12px; font-weight: 700; color: var(--blue); margin-bottom: 12px;">EMAIL ADDRESSES FOUND</div>
+              <div style="display: flex; flex-wrap: wrap; gap: 8px;">
+                ${crawl.emails.map(e => `<span style="padding: 4px 12px; background: var(--bg-input); border-radius: 4px; font-family: var(--mono); font-size: 12px;">${escapeHtml(e)}</span>`).join('')}
+              </div>
+            </div>
+          ` : ''}
+
+          ${crawl.comments && crawl.comments.length ? `
+            <div style="margin-bottom: 24px;">
+              <div style="font-size: 12px; font-weight: 700; color: var(--yellow); margin-bottom: 12px;">HTML COMMENTS (${crawl.comments.length})</div>
+              <div style="max-height: 200px; overflow-y: auto;">
+                ${crawl.comments.slice(0, 20).map(c => `
+                  <div style="padding: 8px 12px; background: rgba(255,255,255,0.02); border-radius: 4px; margin-bottom: 4px; font-family: var(--mono); font-size: 11px; color: var(--t3);">
+                    <span style="color: var(--t4); font-size: 10px;">${escapeHtml(c.url)}</span><br>
+                    ${escapeHtml(c.comment)}
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          ` : ''}
+
+          ${crawl.graphql_endpoints && crawl.graphql_endpoints.length ? `
+            <div style="margin-bottom: 24px;">
+              <div style="font-size: 12px; font-weight: 700; color: var(--purple); margin-bottom: 12px;">GRAPHQL ENDPOINTS</div>
+              <table class="findings-table"><thead><tr><th>Path</th><th>Status</th></tr></thead><tbody>
+                ${crawl.graphql_endpoints.map(g => `<tr><td style="font-family:var(--mono);font-size:12px">${escapeHtml(g.path)}</td><td><span class="badge badge-info">${g.status}</span></td></tr>`).join('')}
+              </tbody></table>
+            </div>
+          ` : ''}
+
+          ${crawl.websocket_endpoints && crawl.websocket_endpoints.length ? `
+            <div style="margin-bottom: 24px;">
+              <div style="font-size: 12px; font-weight: 700; color: var(--cyan); margin-bottom: 12px;">WEBSOCKET ENDPOINTS</div>
+              <table class="findings-table"><thead><tr><th>URL</th><th>Source</th></tr></thead><tbody>
+                ${crawl.websocket_endpoints.map(w => `<tr><td style="font-family:var(--mono);font-size:12px">${escapeHtml(typeof w === 'string' ? w : w.url)}</td><td style="font-size:11px;color:var(--t4)">${escapeHtml(typeof w === 'string' ? '' : w.source)}</td></tr>`).join('')}
+              </tbody></table>
+            </div>
+          ` : ''}
+
+          ${crawl.admin_panels && crawl.admin_panels.length ? `
+            <div style="margin-bottom: 24px;">
+              <div style="font-size: 12px; font-weight: 700; color: var(--red); margin-bottom: 12px;">ADMIN PANELS FOUND</div>
+              <div style="display:flex;flex-wrap:wrap;gap:8px;">
+                ${crawl.admin_panels.map(a => `<span style="padding:4px 12px;background:rgba(227,26,36,0.1);border:1px solid var(--red);border-radius:4px;font-family:var(--mono);font-size:12px;color:var(--red)">${escapeHtml(a)}</span>`).join('')}
+              </div>
+            </div>
+          ` : ''}
+
+          ${crawl.sitemap_urls && crawl.sitemap_urls.length ? `
+            <div style="margin-bottom: 24px;">
+              <div style="font-size: 12px; font-weight: 700; color: var(--blue); margin-bottom: 12px;">SITEMAP URLS (${crawl.sitemap_urls.length})</div>
+              <div style="max-height:200px;overflow-y:auto;">
+                ${crawl.sitemap_urls.slice(0, 30).map(u => `<div style="padding:4px 8px;font-family:var(--mono);font-size:11px;color:var(--t3)">${escapeHtml(u)}</div>`).join('')}
+              </div>
+            </div>
+          ` : ''}
+
+          ${crawl.robots_paths && crawl.robots_paths.length ? `
+            <div style="margin-bottom: 24px;">
+              <div style="font-size: 12px; font-weight: 700; color: var(--t2); margin-bottom: 12px;">ROBOTS.TXT DIRECTIVES</div>
+              <table class="findings-table"><thead><tr><th>Type</th><th>Path</th></tr></thead><tbody>
+                ${crawl.robots_paths.map(r => `<tr><td><span class="badge ${r.type === 'disallow' ? 'badge-critical' : r.type === 'sitemap' ? 'badge-info' : 'badge-low'}">${r.type}</span></td><td style="font-family:var(--mono);font-size:12px">${escapeHtml(r.path)}</td></tr>`).join('')}
+              </tbody></table>
+            </div>
+          ` : ''}
+
+          ${crawl.parameters && crawl.parameters.length ? `
+            <div style="margin-bottom: 24px;">
+              <div style="font-size: 12px; font-weight: 700; color: var(--t2); margin-bottom: 12px;">DISCOVERED PARAMETERS</div>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;">
+                ${crawl.parameters.map(p => `<span style="padding:3px 10px;background:var(--bg-input);border-radius:4px;font-family:var(--mono);font-size:11px">${escapeHtml(p)}</span>`).join('')}
+              </div>
+            </div>
+          ` : ''}
+        `;
+      } catch (e) {
+        console.error('Crawl render error:', e);
       }
     }
 
@@ -2359,6 +3429,187 @@
       } catch (e) { console.error('DDoS render error:', e); }
     }
 
+    // ─── RENDER WAF FINGERPRINT PANE ─────────────────────────────────
+    async function renderWafFingerprint() {
+      try {
+        const resp = await fetch('/api/details');
+        if (!resp.ok) return;
+        const details = await resp.json();
+        const waf = details.waffp || {};
+        const container = document.getElementById('waffp-content');
+        const detected = waf.wafs_detected || [];
+        if (detected.length === 0 && (!waf.probes || waf.probes.length === 0)) {
+          container.innerHTML = '<p style="color: var(--t3); text-align: center;">No WAF fingerprint data available</p>';
+          return;
+        }
+        const wafHtml = detected.map(w => {
+          const conf = (waf.confidence || {})[w] || {};
+          const score = conf.score || 0;
+          const evidence = (conf.evidence || []).join(', ');
+          return `<tr><td><span class="badge badge-high">${escapeHtml(w)}</span></td><td>${score}%</td><td style="font-size:11px;color:var(--t3)">${escapeHtml(evidence)}</td></tr>`;
+        }).join('');
+        const probesHtml = (waf.probes || []).map(p =>
+          `<tr><td>${escapeHtml(p.name)}</td><td>${p.status}</td><td>${p.size || 0}</td><td style="font-size:11px">${escapeHtml(p.note || '')}</td></tr>`
+        ).join('');
+        const summary = waf.summary || {};
+        container.innerHTML = `
+          <div class="stats-grid" style="grid-template-columns:repeat(4,1fr)">
+            <div class="stat-card info"><div class="stat-val info">${summary.waf_count || detected.length}</div><div class="stat-lbl">WAFs Detected</div></div>
+            <div class="stat-card info"><div class="stat-val info">${summary.probes_run || (waf.probes || []).length}</div><div class="stat-lbl">Probes Run</div></div>
+            <div class="stat-card ${detected.length > 0 ? 'info' : 'high'}"><div class="stat-val ${detected.length > 0 ? 'info' : 'high'}">${detected.length > 0 ? 'Protected' : 'Unprotected'}</div><div class="stat-lbl">Status</div></div>
+            <div class="stat-card info"><div class="stat-val info">${detected.length > 0 ? detected[0] : 'None'}</div><div class="stat-lbl">Primary WAF</div></div>
+          </div>
+          ${wafHtml ? `<h3 style="font-size:13px;font-weight:700;margin:16px 0 8px">WAF Signatures Detected</h3><table class="findings-table"><thead><tr><th>WAF</th><th>Confidence</th><th>Evidence</th></tr></thead><tbody>${wafHtml}</tbody></table>` : '<p style="color:var(--t3);font-size:12px;margin:16px 0">No WAF signatures detected - target may be unprotected</p>'}
+          ${probesHtml ? `<h3 style="font-size:13px;font-weight:700;margin:16px 0 8px">Probe Results</h3><table class="findings-table"><thead><tr><th>Probe</th><th>Status</th><th>Size</th><th>Note</th></tr></thead><tbody>${probesHtml}</tbody></table>` : ''}
+        `;
+      } catch (e) { console.error('WAF FP render error:', e); }
+    }
+
+    // ─── RENDER API SECURITY PANE ────────────────────────────────────
+    async function renderApiSec() {
+      try {
+        const resp = await fetch('/api/details');
+        if (!resp.ok) return;
+        const details = await resp.json();
+        const api = details.apisec || {};
+        const container = document.getElementById('apisec-content');
+        const endpoints = api.endpoints_found || [];
+        if (endpoints.length === 0 && !api.swagger && !api.graphql) {
+          container.innerHTML = '<p style="color: var(--t3); text-align: center;">No API security data available</p>';
+          return;
+        }
+        const endpointsHtml = endpoints.map(e =>
+          `<tr><td>${escapeHtml(e.path)}</td><td>${e.status || e.source || ''}</td><td>${e.is_json ? '<span class="badge badge-info">JSON</span>' : '<span class="badge badge-info">HTML</span>'}</td><td style="font-size:11px">${escapeHtml(e.content_type || '')}</td></tr>`
+        ).join('');
+        const authHtml = (api.auth_bypass || []).map(a =>
+          `<tr><td class="critical">${escapeHtml(a.endpoint)}</td><td>${escapeHtml(a.method)}</td><td>${a.status}</td></tr>`
+        ).join('');
+        const swagger = api.swagger || {};
+        const swaggerHtml = swagger.path ? `<span class="badge badge-high">${escapeHtml(swagger.path)} (${escapeHtml(swagger.version || '?')}) - ${escapeHtml(swagger.title || '?')} - ${swagger.paths_count || 0} endpoints</span>` : '';
+        const graphql = api.graphql || {};
+        const graphqlHtml = graphql.endpoint ? `<span class="badge badge-high">${escapeHtml(graphql.endpoint)} - ${graphql.types_count || 0} types - Introspection: ${graphql.introspection ? 'Yes' : 'No'}</span>` : '';
+        const rate = api.rate_limiting || {};
+        const methodHtml = (api.method_override || []).map(m =>
+          `<tr><td>${escapeHtml(m.method)}</td><td>${m.status}</td></tr>`
+        ).join('');
+        const summary = api.summary || {};
+        container.innerHTML = `
+          <div class="stats-grid" style="grid-template-columns:repeat(4,1fr)">
+            <div class="stat-card info"><div class="stat-val info">${summary.endpoints_count || endpoints.length}</div><div class="stat-lbl">Endpoints</div></div>
+            <div class="stat-card ${summary.has_swagger ? 'high' : 'info'}"><div class="stat-val ${summary.has_swagger ? 'high' : 'info'}">${summary.has_swagger ? 'Yes' : 'No'}</div><div class="stat-lbl">Swagger Exposed</div></div>
+            <div class="stat-card ${summary.auth_bypasses > 0 ? 'critical' : 'info'}"><div class="stat-val ${summary.auth_bypasses > 0 ? 'critical' : 'info'}">${summary.auth_bypasses || 0}</div><div class="stat-lbl">Auth Bypasses</div></div>
+            <div class="stat-card ${summary.has_graphql ? 'high' : 'info'}"><div class="stat-val ${summary.has_graphql ? 'high' : 'info'}">${summary.has_graphql ? 'Yes' : 'No'}</div><div class="stat-lbl">GraphQL</div></div>
+          </div>
+          ${swaggerHtml ? `<div class="kv-grid" style="margin-bottom:16px"><div class="kv-item"><div class="kv-key">Swagger/OpenAPI</div><div class="kv-val">${swaggerHtml}</div></div></div>` : ''}
+          ${graphqlHtml ? `<div class="kv-grid" style="margin-bottom:16px"><div class="kv-item"><div class="kv-key">GraphQL</div><div class="kv-val">${graphqlHtml}</div></div></div>` : ''}
+          ${rate.total ? `<div class="kv-grid" style="margin-bottom:16px"><div class="kv-item"><div class="kv-key">Rate Limiting</div><div class="kv-val">${rate.blocked}/${rate.total} blocked (${rate.block_rate}%)</div></div></div>` : ''}
+          ${authHtml ? `<h3 style="font-size:13px;font-weight:700;margin:16px 0 8px">Authentication Bypasses</h3><table class="findings-table"><thead><tr><th>Endpoint</th><th>Method</th><th>Status</th></tr></thead><tbody>${authHtml}</tbody></table>` : ''}
+          ${methodHtml ? `<h3 style="font-size:13px;font-weight:700;margin:16px 0 8px">HTTP Methods Allowed</h3><table class="findings-table"><thead><tr><th>Method</th><th>Status</th></tr></thead><tbody>${methodHtml}</tbody></table>` : ''}
+          ${endpointsHtml ? `<h3 style="font-size:13px;font-weight:700;margin:16px 0 8px">Discovered Endpoints (${endpoints.length})</h3><table class="findings-table"><thead><tr><th>Path</th><th>Status</th><th>Type</th><th>Content-Type</th></tr></thead><tbody>${endpointsHtml}</tbody></table>` : ''}
+        `;
+      } catch (e) { console.error('API Sec render error:', e); }
+    }
+
+    // ─── RENDER SECRETS PANE ─────────────────────────────────────────
+    async function renderSecrets() {
+      try {
+        const resp = await fetch('/api/details');
+        if (!resp.ok) return;
+        const details = await resp.json();
+        const sec = details.secrets || {};
+        const container = document.getElementById('secrets-content');
+        const summary = sec.summary || {};
+        const findings = sec.findings || [];
+        if (findings.length === 0 && summary.sources_scanned === 0) {
+          container.innerHTML = '<p style="color: var(--t3); text-align: center;">No secrets scan data available</p>';
+          return;
+        }
+        const secretsHtml = findings.map(s =>
+          `<tr><td class="critical">${escapeHtml(s.pattern)}</td><td style="font-size:11px">${escapeHtml(s.source)}</td><td style="font-size:11px;font-family:var(--mono)">${escapeHtml(s.match || '')}</td></tr>`
+        ).join('');
+        // Group by pattern type
+        const patternCounts = {};
+        findings.forEach(f => { patternCounts[f.pattern] = (patternCounts[f.pattern] || 0) + 1; });
+        const topPatterns = Object.entries(patternCounts).sort((a,b) => b[1]-a[1]).slice(0, 5);
+        const topHtml = topPatterns.map(([k,v]) => `<span class="badge badge-high">${escapeHtml(k)}: ${v}</span>`).join(' ');
+        container.innerHTML = `
+          <div class="stats-grid" style="grid-template-columns:repeat(4,1fr)">
+            <div class="stat-card critical"><div class="stat-val critical">${summary.secrets_found || findings.length}</div><div class="stat-lbl">Secrets Found</div></div>
+            <div class="stat-card info"><div class="stat-val info">${summary.sources_scanned || 0}</div><div class="stat-lbl">Sources Scanned</div></div>
+            <div class="stat-card info"><div class="stat-val info">${summary.patterns_matched || 0}</div><div class="stat-lbl">Patterns Matched</div></div>
+            <div class="stat-card ${findings.length > 0 ? 'critical' : 'info'}"><div class="stat-val ${findings.length > 0 ? 'critical' : 'info'}">${findings.length > 0 ? 'Exposed' : 'Clean'}</div><div class="stat-lbl">Status</div></div>
+          </div>
+          ${topHtml ? `<div class="kv-grid" style="margin-bottom:16px"><div class="kv-item"><div class="kv-key">Top Secret Types</div><div class="kv-val">${topHtml}</div></div></div>` : ''}
+          ${secretsHtml ? `<h3 style="font-size:13px;font-weight:700;margin:16px 0 8px">Secrets Found (${findings.length})</h3><table class="findings-table"><thead><tr><th>Pattern</th><th>Source</th><th>Match</th></tr></thead><tbody>${secretsHtml}</tbody></table>` : '<p style="color:var(--t3);font-size:12px;margin:16px 0">No secrets detected</p>'}
+        `;
+      } catch (e) { console.error('Secrets render error:', e); }
+    }
+
+    // ─── RENDER ADVANCED HEADERS PANE ────────────────────────────────
+    async function renderHeaderAdv() {
+      try {
+        const resp = await fetch('/api/details');
+        if (!resp.ok) return;
+        const details = await resp.json();
+        const ha = details.headeradv || {};
+        const container = document.getElementById('headeradv-content');
+        const csp = ha.csp_analysis || {};
+        const cookies = ha.cookie_audit || [];
+        const hsts = ha.hsts_analysis || {};
+        const cors = ha.cors_deep || {};
+        const coop = ha.coop_coep || {};
+        const referrer = ha.referrer_policy || {};
+        const pp = ha.permissions_policy || {};
+
+        // Count issues
+        const cspIssues = (csp.issues || []).length;
+        const cookieIssues = cookies.filter(c => (c.issues || []).length > 0).length;
+        const corsIssues = (cors.issues || []).length;
+        const totalIssues = cspIssues + cookieIssues + corsIssues + (hsts.present ? 0 : 1);
+
+        if (totalIssues === 0 && cookies.length === 0 && !csp.present) {
+          container.innerHTML = '<p style="color: var(--t3); text-align: center;">No advanced header data available</p>';
+          return;
+        }
+
+        const cspIssuesHtml = (csp.issues || []).map(i =>
+          `<li style="color:var(--${i.severity === 'high' ? 'red' : 'orange'});font-size:12px;margin-bottom:4px"><strong>${escapeHtml(i.issue)}</strong>: ${escapeHtml(i.detail)}</li>`
+        ).join('');
+        const cookiesHtml = cookies.map(c => {
+          const issuesHtml = (c.issues || []).map(i => `<span class="badge badge-high" style="font-size:10px">${escapeHtml(i)}</span>`).join(' ');
+          return `<tr><td>${escapeHtml(c.name)}</td><td>${c.secure ? '<span class="badge badge-info">Yes</span>' : '<span class="badge badge-high">No</span>'}</td><td>${c.httponly ? '<span class="badge badge-info">Yes</span>' : '<span class="badge badge-high">No</span>'}</td><td>${escapeHtml(c.samesite || 'Not set')}</td><td>${issuesHtml || '<span class="badge badge-info">OK</span>'}</td></tr>`;
+        }).join('');
+        const corsIssuesHtml = (cors.issues || []).map(i =>
+          `<li style="color:var(--${i.severity === 'critical' ? 'red' : 'orange'});font-size:12px;margin-bottom:4px"><strong>${escapeHtml(i.issue)}</strong>: ${escapeHtml(i.detail)}</li>`
+        ).join('');
+
+        container.innerHTML = `
+          <div class="stats-grid" style="grid-template-columns:repeat(4,1fr)">
+            <div class="stat-card ${totalIssues > 5 ? 'high' : 'info'}"><div class="stat-val ${totalIssues > 5 ? 'high' : 'info'}">${totalIssues}</div><div class="stat-lbl">Total Issues</div></div>
+            <div class="stat-card ${!csp.present ? 'high' : csp.issues?.length > 0 ? 'medium' : 'info'}"><div class="stat-val ${!csp.present ? 'high' : csp.issues?.length > 0 ? 'medium' : 'info'}">${csp.present ? (csp.issues?.length > 0 ? 'Weak' : 'Strong') : 'Missing'}</div><div class="stat-lbl">CSP Strength</div></div>
+            <div class="stat-card ${!hsts.present ? 'high' : 'info'}"><div class="stat-val ${!hsts.present ? 'high' : 'info'}">${hsts.present ? 'Yes' : 'No'}</div><div class="stat-lbl">HSTS Present</div></div>
+            <div class="stat-card ${cookieIssues > 0 ? 'high' : 'info'}"><div class="stat-val ${cookieIssues > 0 ? 'high' : 'info'}">${cookieIssues}</div><div class="stat-lbl">Insecure Cookies</div></div>
+          </div>
+          <h3 style="font-size:13px;font-weight:700;margin:16px 0 8px">Content-Security-Policy</h3>
+          ${csp.present ? `<div class="kv-grid" style="margin-bottom:8px"><div class="kv-item"><div class="kv-key">Policy</div><div class="kv-val" style="font-size:11px;font-family:var(--mono);word-break:break-all">${escapeHtml(csp.raw || '')}</div></div></div>
+          <div class="kv-grid" style="margin-bottom:8px"><div class="kv-item"><div class="kv-key">Nonce</div><div class="kv-val">${csp.has_nonce ? 'Yes' : 'No'}</div></div><div class="kv-item"><div class="kv-key">Hash</div><div class="kv-val">${csp.has_hash ? 'Yes' : 'No'}</div></div></div>` : '<p style="color:var(--red);font-size:12px">No CSP header present</p>'}
+          ${cspIssuesHtml ? `<ul style="padding-left:20px;margin-bottom:16px">${cspIssuesHtml}</ul>` : ''}
+          <h3 style="font-size:13px;font-weight:700;margin:16px 0 8px">Cookie Security Audit</h3>
+          ${cookiesHtml ? `<table class="findings-table"><thead><tr><th>Cookie</th><th>Secure</th><th>HttpOnly</th><th>SameSite</th><th>Issues</th></tr></thead><tbody>${cookiesHtml}</tbody></table>` : '<p style="color:var(--t3);font-size:12px">No cookies detected</p>'}
+          <h3 style="font-size:13px;font-weight:700;margin:16px 0 8px">HSTS (HTTP Strict Transport Security)</h3>
+          ${hsts.present ? `<div class="kv-grid" style="margin-bottom:8px"><div class="kv-item"><div class="kv-key">Value</div><div class="kv-val" style="font-size:11px;font-family:var(--mono)">${escapeHtml(hsts.raw || '')}</div></div></div>
+          <div class="kv-grid" style="margin-bottom:8px"><div class="kv-item"><div class="kv-key">Max Age</div><div class="kv-val">${hsts.max_age || 'N/A'}s</div></div><div class="kv-item"><div class="kv-key">Include Subdomains</div><div class="kv-val">${hsts.include_subdomains ? 'Yes' : 'No'}</div></div><div class="kv-item"><div class="kv-key">Preload</div><div class="kv-val">${hsts.preload ? 'Yes' : 'No'}</div></div></div>` : '<p style="color:var(--red);font-size:12px">No HSTS header present</p>'}
+          <h3 style="font-size:13px;font-weight:700;margin:16px 0 8px">CORS Configuration</h3>
+          <div class="kv-grid" style="margin-bottom:8px"><div class="kv-item"><div class="kv-key">ACAO</div><div class="kv-val">${escapeHtml(cors.acao || 'Not set')}</div></div><div class="kv-item"><div class="kv-key">Credentials</div><div class="kv-val">${escapeHtml(cors.acac || 'Not set')}</div></div></div>
+          ${corsIssuesHtml ? `<ul style="padding-left:20px;margin-bottom:16px">${corsIssuesHtml}</ul>` : ''}
+          <h3 style="font-size:13px;font-weight:700;margin:16px 0 8px">Cross-Origin Policies</h3>
+          <div class="kv-grid"><div class="kv-item"><div class="kv-key">COOP</div><div class="kv-val">${escapeHtml(coop.coop || 'Not set')}</div></div><div class="kv-item"><div class="kv-key">COEP</div><div class="kv-val">${escapeHtml(coop.coep || 'Not set')}</div></div><div class="kv-item"><div class="kv-key">CORP</div><div class="kv-val">${escapeHtml(coop.corp || 'Not set')}</div></div></div>
+          <h3 style="font-size:13px;font-weight:700;margin:16px 0 8px">Other Policies</h3>
+          <div class="kv-grid"><div class="kv-item"><div class="kv-key">Referrer-Policy</div><div class="kv-val">${escapeHtml(referrer.value || referrer.present === false ? (referrer.value || 'Not set') : 'Not set')}</div></div><div class="kv-item"><div class="kv-key">Permissions-Policy</div><div class="kv-val">${pp.present ? 'Set' : 'Not set'}</div></div></div>
+        `;
+      } catch (e) { console.error('Header Adv render error:', e); }
+    }
+
     // ─── TAB DISPATCHER ──────────────────────────────────────────────
     async function refreshCurrentTab() {
       const tab = state.currentTab;
@@ -2376,11 +3627,16 @@
       else if (tab === 'firewall') renderFirewall();
       else if (tab === 'botcheck') renderBotCheck();
       else if (tab === 'ddos') renderDDoS();
+      else if (tab === 'waffp') renderWafFingerprint();
+      else if (tab === 'apisec') renderApiSec();
+      else if (tab === 'secrets') renderSecrets();
+      else if (tab === 'headeradv') renderHeaderAdv();
       else if (tab === 'dns') renderDNS();
       else if (tab === 'ssl') renderSSL();
       else if (tab === 'ports') renderPorts();
       else if (tab === 'headers') renderHeaders();
       else if (tab === 'tech') renderTech();
+      else if (tab === 'crawl') renderCrawl();
       else if (tab === 'assets') renderAssets();
       else if (tab === 'compliance') renderCompliance();
       else if (tab === 'risk') renderRisk();

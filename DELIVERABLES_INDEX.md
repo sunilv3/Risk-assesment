@@ -272,7 +272,7 @@ python app.py
 ```
 URL: http://127.0.0.1:8080/
 Username: admin
-Password: prodapt2024
+Password: (check server console for generated password or set ADMIN_PASSWORD env var)
 ```
 
 ### 3. View the New UI

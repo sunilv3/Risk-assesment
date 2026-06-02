@@ -88,7 +88,7 @@ python app.py
 
 # 4. Open browser
 # URL: http://127.0.0.1:8080/
-# Login: admin / prodapt2024
+# Login: admin / (check server console for generated password or set ADMIN_PASSWORD env var)
 ```
 
 ### First Scan
@@ -363,7 +363,7 @@ checkAuth()
 ```bash
 # 1. Login
 Username: admin
-Password: prodapt2024
+Password: (check server console for generated password or set ADMIN_PASSWORD env var)
 
 # 2. Test navigation
 - Click each sidebar item

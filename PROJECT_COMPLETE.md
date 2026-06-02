@@ -80,7 +80,7 @@ URL: http://127.0.0.1:8080/
 ### Step 3: Login
 ```
 Username: admin
-Password: prodapt2024
+Password: (check server console for generated password or set ADMIN_PASSWORD env var)
 ```
 
 ### Step 4: Explore the New UI!
@@ -612,7 +612,7 @@ Thank you for choosing this platform rebuild service. We hope the new interface 
 ```
 URL:      http://127.0.0.1:8080/
 Username: admin
-Password: prodapt2024
+Password: (check server console for generated password or set ADMIN_PASSWORD env var)
 ```
 
 **Let's secure the world together! 🛡️**

